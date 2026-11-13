@@ -1,12 +1,10 @@
-import os
 import sys
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFontDatabase, QFont, QPen, QColor, QPainter, QBrush
+from PySide6.QtGui import QPen, QColor, QPainter, QBrush
 from PySide6.QtCharts import QChart, QChartView, QLineSeries, QValueAxis
-from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit,
-                               QPushButton, QStackedWidget, QListWidget, QListWidgetItem, QTableWidget,
-                               QTableWidgetItem, QHeaderView, QAbstractItemView,
-                               QComboBox, QTextBrowser, QProgressBar, QFrame, QMessageBox, QFileDialog, QScrollArea, QSizePolicy)
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit, QStackedWidget,
+                               QListWidget, QListWidgetItem, QComboBox, QTextBrowser, QProgressBar, QFrame,
+                               QFileDialog, QSizePolicy)
 import auth
 import db
 import advisor
@@ -14,65 +12,9 @@ import experts
 import checks
 import data
 import ai
-
-HERE = os.path.dirname(os.path.abspath(__file__))
-
-COLORS = {
-    "CANVAS": "#F3F4EF", "SURFACE": "#FFFFFF", "SURFACE_2": "#EEEFE9", "BORDER": "#E5E6DF",
-    "BORDER_STRONG": "#C9CBC2", "TEXT": "#101211", "MUTED": "#5F6259", "FAINT": "#9B9E93",
-    "ACCENT": "#B8443F", "ACCENT_HOVER": "#9F3935", "ACCENT_PRESSED": "#8A2F2B", "ACCENT_CONTAINER": "#F6EAE9",
-    "WARN_TEXT": "#8A6100", "WARN_BG": "#FBF1D0", "GREEN": "#3F7A3A", "GREEN_BG": "#E4F0E2",
-    "CHEVRON": os.path.join(HERE, "значки", "chevron-down.svg").replace("\\", "/"),
-}
-
-STYLE = """
-QWidget { font-family: "Onest", "Segoe UI"; font-size: 14px; color: %(TEXT)s; }
-QWidget#page { background: %(CANVAS)s; }
-QScrollArea#scroll { background: %(CANVAS)s; border: none; }
-QScrollArea#scroll > QWidget > QWidget { background: %(CANVAS)s; }
-QFrame#card { background: %(SURFACE)s; border: 1px solid %(BORDER)s; border-radius: 20px; }
-QFrame#sidebar { background: %(SURFACE)s; border-right: 1px solid %(BORDER)s; }
-QLabel { background: transparent; border: none; }
-QLabel#h1 { font-family: "Onest SemiBold"; font-size: 28px; }
-QLabel#h2 { font-family: "Onest SemiBold"; font-size: 17px; }
-QLabel#cardtitle { font-family: "Onest SemiBold"; font-size: 15px; }
-QLabel#muted { color: %(MUTED)s; font-size: 13px; }
-QLabel#small { color: %(MUTED)s; font-family: "Onest Medium"; font-size: 12px; }
-QLabel#msg { color: %(ACCENT)s; font-size: 12px; }
-QLabel#msg[good="true"] { color: %(GREEN)s; }
-QLabel#warn { color: %(WARN_TEXT)s; background: %(WARN_BG)s; border-radius: 12px; padding: 10px 14px; font-size: 13px; }
-QLabel#logo { background: %(ACCENT)s; color: #FFFFFF; border-radius: 8px; font-family: "Onest SemiBold"; font-size: 12px; }
-QLabel#chip { background: %(SURFACE_2)s; color: %(MUTED)s; border-radius: 10px; padding: 2px 10px; font-family: "Onest SemiBold"; font-size: 12px; }
-QLabel#chip[level="4"] { background: %(ACCENT_CONTAINER)s; color: %(ACCENT)s; }
-QLabel#chip[level="3"] { background: %(WARN_BG)s; color: %(WARN_TEXT)s; }
-QLabel#chip[level="ok"] { background: %(GREEN_BG)s; color: %(GREEN)s; }
-QLineEdit { background: %(SURFACE)s; border: 1px solid %(BORDER_STRONG)s; border-radius: 12px; padding: 0 14px; min-height: 42px; }
-QLineEdit:focus { border: 2px solid %(ACCENT)s; }
-QPushButton { background: %(SURFACE)s; border: 1px solid %(BORDER_STRONG)s; border-radius: 14px; min-height: 42px; padding: 0 20px; font-family: "Onest SemiBold"; }
-QPushButton:hover { background: %(SURFACE_2)s; }
-QPushButton:disabled { color: %(FAINT)s; background: %(SURFACE_2)s; border: 1px solid %(BORDER)s; }
-QPushButton#primary { background: %(ACCENT)s; color: #FFFFFF; border: none; }
-QPushButton#primary:hover { background: %(ACCENT_HOVER)s; }
-QPushButton#primary:pressed { background: %(ACCENT_PRESSED)s; }
-QPushButton#soft { background: %(ACCENT_CONTAINER)s; color: %(ACCENT)s; border: none; }
-QPushButton#soft:hover { background: #EFD9D7; }
-QPushButton#ghost { background: transparent; border: none; color: %(MUTED)s; }
-QListWidget#nav { background: transparent; border: none; outline: 0; }
-QListWidget#nav::item { height: 40px; padding-left: 14px; border-radius: 12px; margin-bottom: 4px; }
-QListWidget#nav::item:hover { background: %(SURFACE_2)s; }
-QListWidget#nav::item:selected { background: %(ACCENT_CONTAINER)s; color: %(ACCENT)s; }
-QTableWidget { background: %(SURFACE)s; border: none; outline: 0; selection-background-color: %(CANVAS)s; selection-color: %(TEXT)s; }
-QTableWidget::item { padding: 0 8px; border-bottom: 1px solid %(BORDER)s; }
-QTableWidget::item:selected { background: %(CANVAS)s; color: %(TEXT)s; }
-QHeaderView::section { background: %(SURFACE)s; color: %(MUTED)s; border: none; border-bottom: 1px solid %(BORDER)s; padding: 10px 8px; font-family: "Onest Medium"; font-size: 12px; }
-QComboBox { background: %(SURFACE)s; border: 1px solid %(BORDER_STRONG)s; border-radius: 10px; padding: 2px 8px; min-height: 32px; }
-QComboBox::drop-down { border: none; width: 28px; }
-QComboBox::down-arrow { image: url("%(CHEVRON)s"); width: 12px; height: 12px; }
-QComboBox QAbstractItemView { background: %(SURFACE)s; selection-background-color: %(ACCENT_CONTAINER)s; selection-color: %(ACCENT)s; border: 1px solid %(BORDER)s; }
-QTextBrowser { background: %(SURFACE)s; border: none; }
-QProgressBar#bar { background: %(SURFACE_2)s; border: none; border-radius: 6px; min-height: 12px; max-height: 12px; }
-QProgressBar#bar::chunk { background: %(ACCENT)s; border-radius: 6px; }
-"""
+from qt_ui import (COLORS, make_app, make_label, make_button, make_card, make_field, with_caption, make_page,
+                   scrolled, make_table, put_text, put_widget, put_chip, make_chip, set_message, fit_table, fmt, ask,
+                   clear_layout)
 
 NAMES = {"кабинет": "Мой кабинет", "оценки": "Оценки экспертов", "критерии": "Критерии и веса",
          "результаты": "Результаты", "прогноз": "Прогноз датчиков", "история": "История", "пользователи": "Пользователи"}
@@ -93,160 +35,6 @@ forecast_objects = []
 fc_items = []
 weight_boxes = []
 role_boxes = []
-
-
-def make_label(text, name="", wrap=True):
-    lab = QLabel(text)
-    if name != "":
-        lab.setObjectName(name)
-    lab.setWordWrap(wrap)
-    if name == "msg":
-        lab.setVisible(False)
-    return lab
-
-
-def make_button(text, kind, handler):
-    button = QPushButton(text)
-    if kind != "":
-        button.setObjectName(kind)
-    button.setCursor(Qt.CursorShape.PointingHandCursor)
-    button.clicked.connect(handler)
-    return button
-
-
-def make_card():
-    card = QFrame()
-    card.setObjectName("card")
-    card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
-    lay = QVBoxLayout(card)
-    lay.setContentsMargins(24, 24, 24, 24)
-    lay.setSpacing(12)
-    return card, lay
-
-
-def make_field(placeholder, password=False):
-    field = QLineEdit()
-    field.setPlaceholderText(placeholder)
-    if password:
-        field.setEchoMode(QLineEdit.EchoMode.Password)
-    return field
-
-
-def with_caption(caption, widget):
-    box = QWidget()
-    lay = QVBoxLayout(box)
-    lay.setContentsMargins(0, 0, 0, 0)
-    lay.setSpacing(6)
-    lay.addWidget(make_label(caption, "small"))
-    lay.addWidget(widget)
-    return box
-
-
-def make_page(title, subtitle):
-    page = QWidget()
-    page.setObjectName("page")
-    lay = QVBoxLayout(page)
-    lay.setContentsMargins(40, 32, 40, 32)
-    lay.setSpacing(20)
-    head = QHBoxLayout()
-    titles = QVBoxLayout()
-    titles.setSpacing(4)
-    titles.addWidget(make_label(title, "h1"))
-    titles.addWidget(make_label(subtitle, "muted"))
-    head.addLayout(titles, 1)
-    lay.addLayout(head)
-    return page, lay, head
-
-
-def scrolled(page):
-    area = QScrollArea()
-    area.setObjectName("scroll")
-    area.setWidgetResizable(True)
-    area.setFrameShape(QFrame.Shape.NoFrame)
-    area.setWidget(page)
-    return area
-
-
-def make_table(headers, widths):
-    table = QTableWidget(0, len(headers))
-    table.setHorizontalHeaderLabels(headers)
-    table.verticalHeader().setVisible(False)
-    table.verticalHeader().setDefaultSectionSize(52)
-    table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-    table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-    table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-    table.setShowGrid(False)
-    table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-    table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-    table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-    table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-    for i in range(len(widths)):
-        if widths[i] > 0:
-            table.horizontalHeader().setSectionResizeMode(i, QHeaderView.ResizeMode.Fixed)
-            table.setColumnWidth(i, widths[i])
-        else:
-            table.horizontalHeader().setSectionResizeMode(i, QHeaderView.ResizeMode.Stretch)
-    return table
-
-
-def put_text(table, row, col, text):
-    item = QTableWidgetItem(text)
-    item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
-    table.setItem(row, col, item)
-
-
-def put_widget(table, row, col, widget):
-    holder = QWidget()
-    lay = QHBoxLayout(holder)
-    lay.setContentsMargins(8, 6, 8, 6)
-    lay.addWidget(widget)
-    table.setCellWidget(row, col, holder)
-
-
-def put_chip(table, row, col, text, level):
-    chip = QLabel(text)
-    chip.setObjectName("chip")
-    chip.setProperty("level", str(level))
-    holder = QWidget()
-    lay = QHBoxLayout(holder)
-    lay.setContentsMargins(8, 0, 8, 0)
-    lay.addWidget(chip, 0, Qt.AlignmentFlag.AlignVCenter)
-    lay.addStretch()
-    table.setCellWidget(row, col, holder)
-
-
-def make_chip(text, level):
-    chip = QLabel(text)
-    chip.setObjectName("chip")
-    chip.setProperty("level", str(level))
-    return chip
-
-
-def set_message(label, text, good=False):
-    label.setProperty("good", "true" if good else "false")
-    label.style().unpolish(label)
-    label.style().polish(label)
-    label.setText(text)
-    label.setVisible(text != "")
-
-
-def fit_table(table, rows):
-    table.setRowCount(rows)
-    table.setFixedHeight(40 + 52 * rows + 4)
-
-
-def fmt(value, digits=1):
-    return str(round(value, digits)).replace(".", ",")
-
-
-def ask(title, text):
-    box = QMessageBox(window)
-    box.setWindowTitle(title)
-    box.setText(text)
-    yes = box.addButton("Да", QMessageBox.ButtonRole.AcceptRole)
-    box.addButton("Нет", QMessageBox.ButtonRole.RejectRole)
-    box.exec()
-    return box.clickedButton() == yes
 
 
 def build_login():
@@ -580,15 +368,6 @@ def build_scores():
     lay.addStretch()
     score_cards = [score_card, progress_card]
     return page
-
-
-def clear_layout(layout):
-    while layout.count() > 0:
-        item = layout.takeAt(0)
-        widget = item.widget()
-        if widget is not None:
-            widget.setParent(None)
-            widget.deleteLater()
 
 
 def fill_scores():
@@ -1208,23 +987,9 @@ def on_refresh_objects():
     set_message(tools_msg, "Объектов в сравнении: " + str(count) + ".", True)
 
 
-def load_fonts():
-    for name in ["Onest-Regular.ttf", "Onest-Medium.ttf", "Onest-SemiBold.ttf"]:
-        path = os.path.join(HERE, "шрифты", name)
-        if os.path.exists(path):
-            QFontDatabase.addApplicationFont(path)
-
-
 def start(db_path=None):
     global app, window, conn, outer
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication(sys.argv)
-    load_fonts()
-    base_font = QFont("Onest")
-    base_font.setPixelSize(13)
-    app.setFont(base_font)
-    app.setStyleSheet(STYLE % COLORS)
+    app = make_app()
     conn = advisor.open_database(db_path)
     window = QWidget()
     window.setObjectName("page")

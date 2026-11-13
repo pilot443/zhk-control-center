@@ -1,14 +1,16 @@
 import sys
 import time
-import tkinter as tk
-from tkinter import messagebox
 import random
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (QMainWindow, QHBoxLayout, QVBoxLayout, QComboBox, QCheckBox, QPushButton, QButtonGroup,
+                               QApplication)
 import data
 import sensors
 import people
 import channel
 import checks
-import ui
+from qt_ui import (make_app, make_label, make_button, make_card, make_field, with_caption, make_page, scrolled,
+                   make_table, set_message, fill_table, selected_id, add_action, show_message)
 
 objects = []
 answers = []
@@ -17,6 +19,9 @@ first_line = ""
 day = "?"
 quiet = False
 COMMENT_HINT = "При оценке 1 или 2 комментарий обязателен."
+ANSWERS_SHOWN = 30
+
+window = None
 
 
 def box_values():
@@ -27,7 +32,7 @@ def box_values():
 
 
 def object_from_box(box):
-    text = ui.select_get(box)
+    text = box.currentText()
     if text == "":
         return None
     return people.find_by_id(objects, int(text.split(" · ")[0]))
@@ -35,7 +40,17 @@ def object_from_box(box):
 
 def update_boxes():
     for box in (sensor_box, resident_box):
-        ui.select_values(box, box_values())
+        keep = box.currentText()
+        box.blockSignals(True)
+        box.clear()
+        box.addItems(box_values())
+        if keep in box_values():
+            box.setCurrentText(keep)
+        box.blockSignals(False)
+    fill_sensors()
+
+
+def on_object_change(index):
     fill_sensors()
 
 
@@ -44,9 +59,9 @@ def add_answer(text):
     if len(answers) > 100:
         del answers[100]
     rows = []
-    for i in range(len(answers)):
+    for i in range(min(len(answers), ANSWERS_SHOWN)):
         rows.append({"id": i, "cells": [answers[i]["time"], answers[i]["text"]]})
-    ui.table_set(answers_table, rows, "Ответов пока нет")
+    fill_table(answers_table, rows, "Ответов пока нет")
 
 
 def send_reading(obj, kind):
@@ -62,25 +77,29 @@ def fill_sensors():
             value = obj["sensors"][kind]
             rows.append({"id": kind, "cells": [kind, sensors.value_text(kind, value), sensors.norm_range(kind),
                                                ("chip", sensors.sensor_status(kind, value))]})
-    ui.table_set(sensor_table, rows, "Ждём данные от центра")
-    if len(rows) > 0 and ui.table_selected(sensor_table) is None:
-        ui.table_select(sensor_table, rows[0]["id"])
+    fill_table(sensor_table, rows, "Ждём данные от центра")
+    if len(rows) > 0 and selected_id(sensor_table) is None:
+        sensor_table.selectRow(0)
+    update_value_label()
+
+
+def on_sensor_row(row, col, prev_row, prev_col):
     update_value_label()
 
 
 def update_value_label():
-    kind = ui.table_selected(sensor_table)
+    kind = selected_id(sensor_table)
     text = "Новое показание"
     if kind is not None:
         text = "Новое показание · " + kind
-    value_label.config(text=text)
+    value_caption.setText(text)
 
 
 def selected_sensor():
     obj = object_from_box(sensor_box)
-    kind = ui.table_selected(sensor_table)
+    kind = selected_id(sensor_table)
     if obj is None or kind is None:
-        ui.message(root, "Нет выбора", "Выберите объект и датчик в таблице.")
+        show_message("Нет выбора", "Выберите объект и датчик в таблице.")
         return None, None
     return obj, kind
 
@@ -95,9 +114,9 @@ def apply_value(value):
 
 
 def send_typed():
-    text = ui.field_get(value_field)
+    text = value_field.text()
     if not checks.is_number(text):
-        ui.message(root, "Ошибка", "Показание должно быть числом, например 21.5")
+        show_message("Ошибка", "Показание должно быть числом, например 21.5")
         return
     apply_value(checks.to_number(text))
 
@@ -131,7 +150,7 @@ def set_stuck():
     if obj is None:
         return
     if sensors.is_binary(kind):
-        ui.message(root, "Зависание", "У датчиков дыма и протечки зависание не проверяется: они подолгу присылают один и тот же 0.")
+        show_message("Зависание", "У датчиков дыма и протечки зависание не проверяется: они подолгу присылают один и тот же 0.")
         return
     for i in range(data.STUCK_COUNT):
         send_reading(obj, kind)
@@ -148,7 +167,7 @@ def send_all():
 
 
 def auto_tick():
-    if auto_var.get() and len(objects) > 0:
+    if auto_box.isChecked() and len(objects) > 0:
         obj = random.choice(objects)
         kind = random.choice(list(obj["sensors"].keys()))
         if random.randint(1, 100) <= 8:
@@ -157,28 +176,25 @@ def auto_tick():
             obj["sensors"][kind] = sensors.drift(kind, obj["sensors"][kind])
         send_reading(obj, kind)
         fill_sensors()
-    root.after(2000, auto_tick)
 
 
 def send_rating():
     obj = object_from_box(resident_box)
     if obj is None:
-        ui.message(root, "Нет выбора", "Выберите объект.")
+        show_message("Нет выбора", "Выберите объект.")
         return
-    value = rating_seg.value
-    category = ui.select_get(category_box)
-    scale = data.SCALES[ui.select_get(scale_box)]
-    text = ui.field_get(comment_field).strip().replace(";", ",")
+    value = rating_group.checkedId()
+    category = category_box.currentText()
+    scale = data.SCALES[scale_box.currentText()]
+    text = comment_field.text().strip().replace(";", ",")
     if value <= 2 and text == "":
-        comment_hint.config(text="Опишите, что случилось: при оценке 1 или 2 комментарий обязателен.", fg=ui.ACCENT)
-        ui.field_error(comment_field, True)
-        comment_field.entry.focus_set()
+        set_message(comment_error, "Опишите, что случилось: при оценке 1 или 2 комментарий обязателен.")
+        comment_field.setFocus()
         return
-    comment_hint.config(text=COMMENT_HINT, fg=ui.MUTED)
-    ui.field_error(comment_field, False)
+    set_message(comment_error, "")
     line = "оценка;" + str(obj["id"]) + ";" + str(value) + ";" + category + ";" + str(scale) + ";" + text
     channel.send(channel.INBOX, line)
-    ui.field_set(comment_field, "")
+    comment_field.setText("")
     add_answer("житель из «" + obj["name"] + "» поставил " + str(value))
 
 
@@ -277,39 +293,28 @@ def handle_command(text):
 
 
 def update_center_state():
-    if channel.is_alive(channel.CENTER_PULSE):
-        ui.dot_set(status_dot, ui.GREEN)
-        status_label.config(text="центр на связи · день " + day)
+    alive = channel.is_alive(channel.CENTER_PULSE)
+    if alive:
+        status_label.setText("центр на связи · день " + day)
     else:
-        ui.dot_set(status_dot, ui.FAINT)
-        status_label.config(text="центр не отвечает")
+        status_label.setText("центр не отвечает")
+    status_label.setProperty("good", "true" if alive else "false")
+    status_label.style().unpolish(status_label)
+    status_label.style().polish(status_label)
 
 
-def quit_app(event=None):
-    channel.stop(channel.EMULATOR_PULSE)
-    root.destroy()
-
-
-def open_center(event=None):
+def open_center():
     if channel.is_alive(channel.CENTER_PULSE):
-        ui.message(root, "Центр", "Центр управления уже запущен.")
+        show_message("Центр", "Центр управления уже запущен.")
         return
     channel.open_program("center_app.py")
 
 
 def show_about():
-    ui.message(root, "Эмулятор датчиков и жителей",
-               "Учебный проект. Заменяет датчики на домах и приложение жителей. Показания и оценки уходят в центр "
-               "управления через папку «обмен», ответы центра показываются внизу. Кнопка «Неисправен» шлёт "
-               "невозможное показание (газ −10), «Завис» шлёт 12 одинаковых показаний подряд.")
-
-
-def open_file_menu(anchor):
-    ui.popup_menu(root, anchor, [("Открыть центр управления", "Ctrl+O", open_center), None, ("Выход", "Alt+F4", quit_app)])
-
-
-def open_help_menu(anchor):
-    ui.popup_menu(root, anchor, [("О программе", "", show_about)])
+    show_message("Эмулятор датчиков и жителей",
+                 "Учебный проект. Заменяет датчики на домах и приложение жителей. Показания и оценки уходят в центр "
+                 "управления через папку «обмен», ответы центра показываются внизу. Кнопка «Неисправен» шлёт "
+                 "невозможное показание (газ −10), «Завис» шлёт 12 одинаковых показаний подряд.")
 
 
 def poll():
@@ -329,134 +334,151 @@ def poll():
     if changed:
         fill_sensors()
     update_center_state()
-    root.after(1000, poll)
 
 
-ui.prepare()
-root = tk.Tk()
-if channel.is_alive(channel.EMULATOR_PULSE):
-    root.withdraw()
-    messagebox.showinfo("Эмулятор", "Эмулятор уже запущен.")
-    sys.exit()
-ui.setup(root)
-root.protocol("WM_DELETE_WINDOW", quit_app)
-root.title("Эмулятор датчиков и жителей")
-win_w = min(1240, root.winfo_screenwidth() - 40)
-win_h = min(1000, root.winfo_screenheight() - 90)
-root.geometry(str(win_w) + "x" + str(win_h) + "+" + str((root.winfo_screenwidth() - win_w) // 2 + 40) + "+20")
-root.minsize(1100, 760)
+def on_quit():
+    channel.stop(channel.EMULATOR_PULSE)
 
-topbar = tk.Frame(root, bg=ui.SURFACE, height=40)
-topbar.pack(side="top", fill="x")
-topbar.pack_propagate(False)
-tk.Frame(root, bg=ui.BORDER, height=1).pack(side="top", fill="x")
-ui.logo(topbar, "Э", ui.DARK, ui.LEMON).pack(side="left", padx=(14, 10))
-tk.Label(topbar, text="Эмулятор датчиков и жителей", font=ui.SMALL_M, fg=ui.TEXT, bg=ui.SURFACE).pack(side="left")
-ui.menu_label(topbar, "Файл", open_file_menu).pack(side="left", padx=(24, 2))
-ui.menu_label(topbar, "Справка", open_help_menu).pack(side="left", padx=2)
 
-body = tk.Frame(root, bg=ui.CANVAS, padx=32, pady=28)
-body.pack(side="top", fill="both", expand=True)
-head = ui.new_canvas(body, 100, 48, ui.CANVAS)
-head.pack(fill="x", pady=(0, 16))
-ui.base(head, 0, 22, "Эмулятор", ui.H1, ui.TEXT, "w")
-ui.base(head, 0, 43, "Заменяет датчики на домах и приложение жителей. Сообщения уходят в центр через папку «обмен».", ui.TEXT13, ui.MUTED, "w")
-head_actions = tk.Frame(head, bg=ui.CANVAS)
-head.create_window(0, 0, window=head_actions, anchor="ne", tags="actions")
-ui.button(head_actions, "Открыть центр управления", open_center, "outline").pack(side="right")
-status_label = tk.Label(head_actions, text="центр не отвечает", font=ui.TEXT13, fg=ui.MUTED, bg=ui.CANVAS)
-status_label.pack(side="right", padx=(0, 16))
-status_dot = ui.dot(head_actions, ui.FAINT)
-status_dot.pack(side="right", padx=(0, 8))
-head.bind("<Configure>", ui.page_configure)
+def build_menu():
+    bar = window.menuBar()
+    file_menu = bar.addMenu("Файл")
+    add_action(file_menu, "Открыть центр управления", "Ctrl+O", open_center)
+    file_menu.addSeparator()
+    add_action(file_menu, "Выход", "Ctrl+Q", window.close)
+    help_menu = bar.addMenu("Справка")
+    add_action(help_menu, "О программе", "", show_about)
 
-main = tk.Frame(body, bg=ui.CANVAS)
-main.pack(fill="both", expand=True)
-right = ui.card(main, 20, 22)
-right.configure(width=380)
-right.pack(side="right", fill="y", padx=(20, 0))
-right.pack_propagate(False)
-left = tk.Frame(main, bg=ui.CANVAS)
-left.pack(side="left", fill="both", expand=True)
 
-sensors_card = ui.card(left, 20, 22, auto="h")
-sensors_card.pack(fill="x")
-top_row = tk.Frame(sensors_card.inner, bg=ui.SURFACE)
-top_row.pack(fill="x")
-ui.label(top_row, "Датчики на объекте", "h2").pack(side="left")
-auto_var = tk.BooleanVar(value=False)
-ui.switch(top_row, "Датчики живут сами", auto_var).pack(side="right")
-ui.label(sensors_card.inner, "Объект", "small_m").pack(anchor="w", pady=(16, 8))
-sensor_box = ui.select(sensors_card.inner, [], command=fill_sensors)
-sensor_box.pack(fill="x")
-sensor_table = ui.table(sensors_card.inner, [("Датчик", 0, "l"), ("Показание", 96, "r", "name"), ("Норма", 84, "r", "small"),
-                                              ("Статус", 96, "l")], row_h=40, head_h=34, radius=10)
-sensor_table.body.configure(height=240)
-sensor_table.pack(fill="x", pady=(16, 0))
-sensor_table.on_select = update_value_label
-input_row = tk.Frame(sensors_card.inner, bg=ui.SURFACE)
-input_row.pack(fill="x", pady=(16, 0))
-value_box = tk.Frame(input_row, bg=ui.SURFACE)
-value_box.pack(side="left")
-value_label = ui.label(value_box, "Новое показание", "small_m")
-value_label.pack(anchor="w", pady=(0, 8))
-value_field = ui.field(value_box, 200)
-value_field.pack(anchor="w")
-send_box = tk.Frame(input_row, bg=ui.SURFACE)
-send_box.pack(side="left", padx=(12, 0), anchor="s")
-ui.button(send_box, "Отправить", send_typed, "primary").pack()
-preset_box = tk.Frame(input_row, bg=ui.SURFACE)
-preset_box.pack(side="right", anchor="s")
-ui.button(preset_box, "Авария", set_alarm, "soft").pack(side="right")
-ui.button(preset_box, "Внимание", set_warning, "secondary").pack(side="right", padx=12)
-ui.button(preset_box, "Норма", set_normal, "secondary").pack(side="right")
-extra_row = tk.Frame(sensors_card.inner, bg=ui.SURFACE)
-extra_row.pack(fill="x", pady=(12, 0))
-ui.button(extra_row, "Отправить все показания", send_all, "ghost").pack(side="right")
-ui.button(extra_row, "Завис", set_stuck, "secondary").pack(side="right", padx=(0, 12))
-ui.button(extra_row, "Неисправен", set_fault, "secondary").pack(side="right", padx=(0, 12))
+def build_page():
+    global sensor_box, sensor_table, value_caption, value_field, auto_box, answers_table, resident_box, rating_group
+    global category_box, scale_box, comment_field, comment_error, status_label
+    page, lay, head = make_page("Эмулятор", "Заменяет датчики на домах и приложение жителей. Сообщения уходят в центр через папку «обмен».")
+    status_label = make_label("", "status", False)
+    head.addWidget(status_label)
+    head.addWidget(make_button("Открыть центр управления", "soft", open_center))
+    main = QHBoxLayout()
+    main.setSpacing(20)
+    left = QVBoxLayout()
+    left.setSpacing(20)
+    sensors_card, sl = make_card()
+    top = QHBoxLayout()
+    top.addWidget(make_label("Датчики на объекте", "h2"), 1)
+    auto_box = QCheckBox("Датчики живут сами")
+    top.addWidget(auto_box)
+    sl.addLayout(top)
+    sensor_box = QComboBox()
+    sensor_box.currentIndexChanged.connect(on_object_change)
+    sl.addWidget(with_caption("Объект", sensor_box))
+    sensor_table = make_table(["Датчик", "Показание", "Норма", "Статус"], [0, 110, 100, 130], row_height=40)
+    sensor_table.currentCellChanged.connect(on_sensor_row)
+    sl.addWidget(sensor_table)
+    inputs = QHBoxLayout()
+    value_field = make_field("Например 21.5")
+    value_field.setFixedWidth(200)
+    value_caption = make_label("Новое показание", "small", False)
+    box = QVBoxLayout()
+    box.addWidget(value_caption)
+    box.addWidget(value_field)
+    inputs.addLayout(box)
+    inputs.addWidget(make_button("Отправить", "primary", send_typed), 0, Qt.AlignmentFlag.AlignBottom)
+    inputs.addStretch()
+    inputs.addWidget(make_button("Норма", "", set_normal), 0, Qt.AlignmentFlag.AlignBottom)
+    inputs.addWidget(make_button("Внимание", "", set_warning), 0, Qt.AlignmentFlag.AlignBottom)
+    inputs.addWidget(make_button("Авария", "soft", set_alarm), 0, Qt.AlignmentFlag.AlignBottom)
+    sl.addLayout(inputs)
+    extra = QHBoxLayout()
+    extra.addStretch()
+    extra.addWidget(make_button("Неисправен", "", set_fault))
+    extra.addWidget(make_button("Завис", "", set_stuck))
+    extra.addWidget(make_button("Отправить все показания", "ghost", send_all))
+    sl.addLayout(extra)
+    left.addWidget(sensors_card)
+    answers_card, al = make_card()
+    al.addWidget(make_label("Ответы центра", "cardtitle"))
+    answers_table = make_table(["", ""], [80, 0], header=False, row_height=34)
+    al.addWidget(answers_table)
+    left.addWidget(answers_card)
+    left.addStretch()
+    main.addLayout(left, 1)
+    right, rl = make_card()
+    right.setFixedWidth(380)
+    rl.addWidget(make_label("Житель", "h2"))
+    rl.addWidget(make_label("Как в приложении жителя: оценка дня и жалоба.", "small"))
+    resident_box = QComboBox()
+    rl.addWidget(with_caption("Где живёте", resident_box))
+    rl.addWidget(make_label("Как сегодня в доме", "small"))
+    rating_row = QHBoxLayout()
+    rating_group = QButtonGroup(right)
+    for number in range(1, 6):
+        button = QPushButton(str(number))
+        button.setObjectName("rate")
+        button.setCheckable(True)
+        button.setMinimumHeight(44)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        rating_group.addButton(button, number)
+        rating_row.addWidget(button)
+        if number == 5:
+            button.setChecked(True)
+    rl.addLayout(rating_row)
+    category_box = QComboBox()
+    category_box.addItems(data.CATEGORIES)
+    category_box.setCurrentText("другое")
+    rl.addWidget(with_caption("Что не так", category_box))
+    scale_box = QComboBox()
+    scale_box.addItems(list(data.SCALES.keys()))
+    rl.addWidget(with_caption("Кого касается", scale_box))
+    comment_field = make_field("Что случилось")
+    rl.addWidget(with_caption("Комментарий", comment_field))
+    rl.addWidget(make_label(COMMENT_HINT, "small"))
+    comment_error = make_label("", "msg")
+    rl.addWidget(comment_error)
+    rl.addStretch()
+    rl.addWidget(make_button("Случайные жители, по 5 на объект", "", random_residents))
+    rl.addWidget(make_button("Отправить оценку", "primary", send_rating))
+    main.addWidget(right, 0, Qt.AlignmentFlag.AlignTop)
+    lay.addLayout(main)
+    lay.addStretch()
+    return page
 
-answers_card = ui.card(left, 20, 20)
-answers_card.pack(fill="both", expand=True, pady=(20, 0))
-ui.label(answers_card.inner, "Ответы центра", "card").pack(anchor="w", pady=(0, 4))
-answers_table = ui.table(answers_card.inner, [("", 50, "l", "small"), ("", 0, "l")], row_h=34, head_h=0, gap=16, pad=0, selectable=False)
-answers_table.pack(fill="both", expand=True)
 
-ui.label(right.inner, "Житель", "h2").pack(anchor="w")
-ui.label(right.inner, "Как в приложении жителя: оценка дня и жалоба.", "small").pack(anchor="w", pady=(4, 16))
-ui.label(right.inner, "Где живёте", "small_m").pack(anchor="w", pady=(0, 8))
-resident_box = ui.select(right.inner, [])
-resident_box.pack(fill="x")
-ui.label(right.inner, "Как сегодня в доме", "small_m").pack(anchor="w", pady=(16, 8))
-rating_seg = ui.segments(right.inner, 5, 5)
-rating_seg.pack(fill="x")
-ui.label(right.inner, "Что не так", "small_m").pack(anchor="w", pady=(16, 8))
-category_box = ui.select(right.inner, data.CATEGORIES)
-ui.select_set(category_box, "другое")
-category_box.pack(fill="x")
-ui.label(right.inner, "Кого касается", "small_m").pack(anchor="w", pady=(16, 8))
-scale_box = ui.select(right.inner, list(data.SCALES.keys()))
-ui.select_set(scale_box, "квартира")
-scale_box.pack(fill="x")
-ui.label(right.inner, "Комментарий", "small_m").pack(anchor="w", pady=(16, 8))
-comment_field = ui.field(right.inner)
-comment_field.pack(fill="x")
-comment_hint = ui.label(right.inner, COMMENT_HINT, "small")
-comment_hint.config(wraplength=330)
-comment_hint.pack(anchor="w", pady=(10, 0))
-ui.button(right.inner, "Отправить оценку", send_rating, "primary").pack(side="bottom", fill="x")
-ui.button(right.inner, "Случайные жители, по 5 на объект", random_residents, "secondary").pack(side="bottom", fill="x", pady=(0, 12))
+def start():
+    global window, done, first_line, poll_timer, auto_timer
+    app = make_app()
+    if channel.is_alive(channel.EMULATOR_PULSE):
+        show_message("Эмулятор", "Эмулятор уже запущен.")
+        return None
+    window = QMainWindow()
+    window.setWindowTitle("Эмулятор датчиков и жителей")
+    window.resize(1240, 1000)
+    window.setMinimumSize(1100, 760)
+    build_menu()
+    window.setCentralWidget(scrolled(build_page()))
+    app.aboutToQuit.connect(on_quit)
+    lines = channel.read_lines(channel.COMMANDS)
+    if len(lines) > 0:
+        first_line = lines[0]
+        done = len(lines)
+    channel.send(channel.INBOX, "синхронизация")
+    channel.beat(channel.EMULATOR_PULSE)
+    update_boxes()
+    add_answer("эмулятор запущен, просим данные у центра")
+    update_center_state()
+    poll_timer = QTimer()
+    poll_timer.timeout.connect(poll)
+    poll_timer.start(1000)
+    auto_timer = QTimer()
+    auto_timer.timeout.connect(auto_tick)
+    auto_timer.start(2000)
+    return window
 
-root.bind("<Control-o>", open_center)
 
-lines = channel.read_lines(channel.COMMANDS)
-if len(lines) > 0:
-    first_line = lines[0]
-    done = len(lines)
-channel.send(channel.INBOX, "синхронизация")
-channel.beat(channel.EMULATOR_PULSE)
-update_boxes()
-add_answer("эмулятор запущен, просим данные у центра")
-root.after(1000, poll)
-root.after(2000, auto_tick)
-root.mainloop()
+def main():
+    if start() is None:
+        sys.exit()
+    window.show()
+    sys.exit(QApplication.instance().exec())
+
+
+if __name__ == "__main__":
+    main()

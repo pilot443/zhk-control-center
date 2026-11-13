@@ -1,5 +1,7 @@
 @echo off
 cd /d "%~dp0"
-start "" pythonw center_app.py
+set PY=pythonw
+if exist "..\_venv\Scripts\pythonw.exe" set PY=..\_venv\Scripts\pythonw.exe
+start "" %PY% center_app.py
 timeout /t 2 /nobreak >nul
-start "" pythonw emulator_app.py
+start "" %PY% emulator_app.py

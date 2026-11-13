@@ -7,8 +7,8 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 1
 fi
 
-if ! python3 -c 'import tkinter; import _tkinter' >/dev/null 2>&1; then
-  echo "В выбранном Python нет Tkinter. Установите Python с поддержкой Tk (например, с python.org)."
+if ! python3 -c 'import PySide6' >/dev/null 2>&1; then
+  echo "Не найдена библиотека PySide6. Установите её командой: pip3 install PySide6"
   read -r -p "Нажмите Enter, чтобы закрыть..." _
   exit 1
 fi

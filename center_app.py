@@ -1,7 +1,8 @@
 import sys
 import time
-import tkinter as tk
-from tkinter import messagebox, filedialog
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QStackedWidget, QListWidget,
+                               QListWidgetItem, QComboBox, QFrame, QDialog, QFileDialog, QApplication)
 import data
 import sensors
 import people
@@ -9,18 +10,30 @@ import center
 import channel
 import checks
 import storage
-import ui
+from qt_ui import (make_app, make_label, make_button, make_card, make_field, with_caption, make_page, scrolled,
+                   make_table, make_chip, set_message, fill_table, selected_id, make_kpi, set_kpi, add_action,
+                   clear_layout, chip_level, ask, show_message)
 
 objects = data.start_objects()
 tickets = data.start_tickets()
 day = 1
 done = 0
-toast_job = None
 dialog_id = None
 current_page = "Панель"
 log_items = []
 PAGES = ["Панель", "Поддержка", "Очередь проблем", "Рейтинг", "Объекты", "Отчёт", "Журнал"]
 LOG_FILTERS = ["Все события", "Датчики", "Жители", "Действия центра"]
+LOG_SOURCES = {"Все события": ["датчик", "житель", "центр", "обмен"], "Датчики": ["датчик"], "Жители": ["житель"],
+               "Действия центра": ["центр", "обмен"]}
+LOG_SHOWN = 100
+
+window = None
+log_table = None
+nav = None
+content = None
+holders = {}
+pages = {}
+toast = None
 
 
 def load_saved():
@@ -58,7 +71,7 @@ def add_log(text, source="центр"):
     log_items.insert(0, {"day": day, "time": time.strftime("%H:%M"), "source": source, "text": text})
     if len(log_items) > 300:
         del log_items[300]
-    if "log_table" in globals():
+    if log_table is not None:
         fill_log()
 
 
@@ -79,134 +92,114 @@ def resend():
 
 
 def show_page(name):
+    for row in range(nav.count()):
+        if nav.item(row).data(Qt.ItemDataRole.UserRole) == name:
+            nav.setCurrentRow(row)
+            return
+
+
+def on_nav(row):
     global current_page
-    current_page = name
-    pages[name].tkraise()
-    ui.raise_widget(toast)
+    if row < 0:
+        return
+    current_page = nav.item(row).data(Qt.ItemDataRole.UserRole)
+    content.setCurrentWidget(holders[current_page])
     refresh_nav()
 
 
 def refresh_nav():
     stats = center.calculate_statistics(objects, tickets)
-    queue_size = stats["center"] + stats["work"]
-    badges = {"Поддержка": stats["new"], "Очередь проблем": queue_size}
-    for name in PAGES:
-        badge = ""
+    badges = {"Поддержка": stats["new"], "Очередь проблем": stats["center"] + stats["work"]}
+    for row in range(nav.count()):
+        name = nav.item(row).data(Qt.ItemDataRole.UserRole)
+        text = name
         if name in badges and badges[name] > 0:
-            badge = str(badges[name])
-        ui.nav_set(nav[name], name == current_page, badge)
-
-
-def go_panel():
-    show_page("Панель")
-
-
-def go_support():
-    show_page("Поддержка")
+            text = name + "   " + str(badges[name])
+        nav.item(row).setText(text)
 
 
 def go_queue():
     show_page("Очередь проблем")
 
 
-def go_rating():
-    show_page("Рейтинг")
-
-
-def go_objects():
-    show_page("Объекты")
-
-
-def go_report():
-    show_page("Отчёт")
-
-
-def go_log():
-    show_page("Журнал")
-
-
-def open_queue(event=None):
+def open_queue():
     show_page("Очередь проблем")
     hide_toast()
 
 
 def show_toast(title, text):
-    global toast_job
-    toast.title.config(text=title)
-    toast.text.config(text=text)
-    toast.place(relx=1.0, rely=1.0, x=-28, y=-28, anchor="se")
-    ui.raise_widget(toast)
-    if toast_job is not None:
-        root.after_cancel(toast_job)
-    toast_job = root.after(8000, hide_toast)
+    toast_title.setText(title)
+    toast_text.setText(text)
+    toast.adjustSize()
+    toast.move(window.width() - toast.width() - 28, window.height() - toast.height() - 28)
+    toast.show()
+    toast.raise_()
+    toast_timer.start(8000)
 
 
 def hide_toast():
-    global toast_job
-    toast.place_forget()
-    toast_job = None
+    toast.hide()
 
 
 def update_emulator_state():
-    if channel.is_alive(channel.EMULATOR_PULSE):
-        ui.dot_set(status_dot, ui.GREEN)
-        status_label.config(text="эмулятор на связи")
+    alive = channel.is_alive(channel.EMULATOR_PULSE)
+    if alive:
+        status_label.setText("эмулятор на связи")
     else:
-        ui.dot_set(status_dot, ui.FAINT)
-        status_label.config(text="эмулятор не запущен")
+        status_label.setText("эмулятор не запущен")
+    status_label.setProperty("good", "true" if alive else "false")
+    status_label.style().unpolish(status_label)
+    status_label.style().polish(status_label)
 
 
 def draw_day():
-    day_canvas.delete("all")
-    ui.base(day_canvas, 0, 11, "День " + str(day), ui.CARD_T, ui.TEXT, "w")
-    ui.paragraph(day_canvas, 0, 29.5, "Новый день обнуляет оценки и прибавляет день ожидания обращениям",
-                 ui.SMALL, ui.MUTED, 175, 14.75)
+    day_title.setText("День " + str(day))
 
 
 def draw_info(mood, index_text, formula):
-    info_canvas.delete("all")
-    ui.base(info_canvas, 0, 27, "Жители сегодня", ui.CARD_T, ui.TEXT, "w")
-    ui.base(info_canvas, 0, 46, mood, ui.TEXT13, ui.MUTED, "w")
-    ui.base(info_canvas, 0, 73, index_text, ui.CARD_T, ui.TEXT, "w")
-    ui.base(info_canvas, 0, 92, formula, ui.TEXT13, ui.MUTED, "w")
-    ui.paragraph(info_canvas, 0, 110.5, "При аварии уровень всегда «критично», какой бы ни был индекс.",
-                 ui.SMALL, ui.MUTED, 330, 15)
+    info_mood.setText(mood)
+    info_index.setText(index_text)
+    info_formula.setText(formula)
 
 
 def fill_panel():
     rows = []
     for obj in objects:
-        level = center.index_level(obj, tickets)
         rows.append({"id": obj["id"], "cells": [
             obj["id"], obj["name"], ("chip", sensors.object_status(obj)), center.object_index(obj, tickets),
-            ("chip", level), people.open_count(tickets, obj["id"])]})
-    ui.table_set(panel_table, rows, "Объектов нет, добавьте их в разделе «Объекты»")
-    if ui.table_selected(panel_table) is None and len(objects) > 0:
-        ui.table_select(panel_table, objects[0]["id"])
+            ("chip", center.index_level(obj, tickets)), people.open_count(tickets, obj["id"])]})
+    fill_table(panel_table, rows, "Объектов нет, добавьте их в разделе «Объекты»")
+    if selected_id(panel_table) is None and len(objects) > 0:
+        panel_table.selectRow(0)
+    fill_card()
+
+
+def on_panel_row(row, col, prev_row, prev_col):
     fill_card()
 
 
 def fill_card():
     obj = None
-    obj_id = ui.table_selected(panel_table)
+    obj_id = selected_id(panel_table)
     if obj_id is not None:
         obj = people.find_by_id(objects, obj_id)
+    clear_layout(card_chip_row)
     if obj is None:
-        card_title.config(text="Объект не выбран")
-        card_address.config(text="")
-        ui.set_chip(card_chip, "")
-        ui.table_set(sensor_table, [])
+        card_title.setText("Объект не выбран")
+        card_address.setText("")
+        fill_table(sensor_table, [])
         draw_info("", "Индекс состояния", "")
         return
-    card_title.config(text=obj["name"])
-    card_address.config(text=obj["kind"] + " · " + obj["address"] + " · помещений " + str(obj["rooms"]))
-    ui.set_chip(card_chip, center.index_level(obj, tickets))
+    card_title.setText(obj["name"])
+    card_address.setText(obj["kind"] + " · " + obj["address"] + " · помещений " + str(obj["rooms"]))
+    level = center.index_level(obj, tickets)
+    card_chip_row.addWidget(make_chip(level, chip_level(level)))
     rows = []
     for kind in obj["sensors"]:
         value = obj["sensors"][kind]
         rows.append({"id": kind, "cells": [kind, sensors.value_text(kind, value), sensors.norm_range(kind),
                                            ("chip", sensors.status_of(obj, kind))]})
-    ui.table_set(sensor_table, rows)
+    fill_table(sensor_table, rows)
     mood = (str(len(obj["ratings"])) + " оценок · средняя " + str(round(people.average_rating(obj), 1)) +
             " · плохих " + str(round(people.bad_share(obj))) + "% · " + people.mood_level(obj))
     d, r, t = center.index_parts(obj, tickets)
@@ -220,9 +213,8 @@ def fill_support():
     rows = []
     for t in people.tickets_with_status(tickets, {"новое"}):
         rows.append({"id": t["id"], "cells": [
-            t["id"], object_name(t["object"]), t["category"], scale_text(t["scale"]), str(t["days"]) + " дн",
-            t["text"], ("buttons", [("Передать в центр", "outline"), ("Закрыть", "ghost")])]})
-    ui.table_set(support_table, rows, "Новых обращений нет")
+            t["id"], object_name(t["object"]), t["category"], scale_text(t["scale"]), str(t["days"]) + " дн", t["text"]]})
+    fill_table(support_table, rows, "Новых обращений нет")
 
 
 def fill_queue():
@@ -230,22 +222,26 @@ def fill_queue():
     place = 1
     for t in center.center_queue(tickets):
         rows.append({"id": t["id"], "cells": [
-            place, ("accent", center.priority(t)), object_name(t["object"]), t["category"], t["source"],
+            place, center.priority(t), object_name(t["object"]), t["category"], t["source"],
             scale_text(t["scale"]), str(t["days"]) + " дн", ("chip", t["status"]), ticket_text(t)]})
         place += 1
-    ui.table_set(queue_table, rows, "Очередь пуста")
+    fill_table(queue_table, rows, "Очередь пуста")
     fill_queue_hint()
 
 
 def fill_queue_hint():
-    t = people.find_by_id(tickets, ui.table_selected(queue_table))
+    t = people.find_by_id(tickets, selected_id(queue_table))
     if t is None:
-        queue_hint.config(text="")
+        queue_hint.setText("")
         return
     text = "Выбрано: " + object_name(t["object"]) + ", " + t["category"]
     if t["service"] != "":
         text = text + " · служба: " + t["service"]
-    queue_hint.config(text=text)
+    queue_hint.setText(text)
+
+
+def on_queue_row(row, col, prev_row, prev_col):
+    fill_queue_hint()
 
 
 def fill_rating():
@@ -257,22 +253,21 @@ def fill_rating():
             place, obj["name"], obj["index"], round(d, 1), round(r, 1), round(t, 1),
             ("chip", center.index_level(obj, tickets))]})
         place += 1
-    ui.table_set(rating_table, rows, "Объектов нет")
+    fill_table(rating_table, rows, "Объектов нет")
 
 
 def fill_objects():
-    query = ui.field_get(search_field).strip().lower()
+    query = search_field.text().strip().lower()
     rows = []
     for obj in objects:
         if query in obj["name"].lower() or query in obj["address"].lower():
             rows.append({"id": obj["id"], "cells": [
-                obj["id"], obj["name"], obj["kind"], obj["address"], obj["rooms"],
-                ("chip", sensors.object_status(obj)), ("buttons", [("Изменить", "secondary")])]})
-    ui.table_set(objects_table, rows, "Ничего не найдено")
-    found_label.config(text="найдено " + str(len(rows)) + " из " + str(len(objects)))
+                obj["id"], obj["name"], obj["kind"], obj["address"], obj["rooms"], ("chip", sensors.object_status(obj))]})
+    fill_table(objects_table, rows, "Ничего не найдено")
+    found_label.setText("найдено " + str(len(rows)) + " из " + str(len(objects)))
 
 
-def search_objects(event=None):
+def on_search(text):
     fill_objects()
 
 
@@ -305,51 +300,46 @@ def pair_rows(pairs):
 
 def fill_report():
     stats = center.calculate_statistics(objects, tickets)
-    report_page.head.itemconfigure("title", text="Отчёт за день " + str(day))
+    report_title.setText("Отчёт за день " + str(day))
     note = str(stats["warning"]) + " с вниманием, " + str(stats["alarm"]) + " в аварии"
     if stats["fault"] > 0:
         note = note + ", " + str(stats["fault"]) + " неисправны"
-    ui.kpi_set(report_kpi[0], str(stats["normal"]) + " из " + str(stats["sensors"]), note, False)
+    set_kpi(report_kpi[0], str(stats["normal"]) + " из " + str(stats["sensors"]), note)
     best = ""
-    if stats["best"] is not None:
-        best = "лучший " + str(stats["best"]["index"]) + ", худший " + str(stats["worst"]["index"])
-    ui.kpi_set(report_kpi[1], str(round(stats["index_avg"], 2)), best, False)
-    ui.kpi_set(report_kpi[2], str(stats["ratings"]), "средняя " + str(round(stats["rating_avg"], 2)) + " из 5", False)
-    ui.kpi_set(report_kpi[3], str(round(stats["priority_avg"], 2)), "по очереди центра", False)
     best_text = "-"
     worst_text = "-"
     if stats["best"] is not None:
+        best = "лучший " + str(stats["best"]["index"]) + ", худший " + str(stats["worst"]["index"])
         best_text = stats["best"]["name"] + " · " + str(stats["best"]["index"])
         worst_text = stats["worst"]["name"] + " · " + str(stats["worst"]["index"])
-    ui.table_set(report_left, pair_rows([
+    set_kpi(report_kpi[1], str(round(stats["index_avg"], 2)), best)
+    set_kpi(report_kpi[2], str(stats["ratings"]), "средняя " + str(round(stats["rating_avg"], 2)) + " из 5")
+    set_kpi(report_kpi[3], str(round(stats["priority_avg"], 2)), "по очереди центра")
+    fill_table(report_left, pair_rows([
         ("Объектов", stats["objects"]), ("Датчиков всего", stats["sensors"]), ("Лучший объект", best_text),
         ("Худший объект", worst_text), ("Объектов, где жители недовольны", stats["mood_bad"])]))
-    ui.table_set(report_right, pair_rows([
+    fill_table(report_right, pair_rows([
         ("У поддержки", stats["new"]), ("В центре", stats["center"]), ("В работе", stats["work"]),
         ("Решено", stats["solved"]), ("Закрыто поддержкой", stats["closed"])]))
 
 
 def fill_log():
-    flt = ui.pills_value(log_pills)
-    allowed = {"Все события": ["датчик", "житель", "центр", "обмен"], "Датчики": ["датчик"], "Жители": ["житель"],
-               "Действия центра": ["центр", "обмен"]}[flt]
+    allowed = LOG_SOURCES[log_filter.currentText()]
     rows = []
     for i in range(len(log_items)):
         item = log_items[i]
-        if item["source"] in allowed:
+        if item["source"] in allowed and len(rows) < LOG_SHOWN:
             rows.append({"id": i, "cells": ["день " + str(item["day"]) + " · " + item["time"],
                                             ("chip", item["source"]), item["text"]]})
-    ui.table_set(log_table, rows, "Событий нет")
+    fill_table(log_table, rows, "Событий нет")
 
 
-def log_filter():
+def on_log_filter(index):
     fill_log()
 
 
-def save_report(event=None):
-    path = filedialog.asksaveasfilename(title="Сохранить отчёт", defaultextension=".csv",
-                                        initialfile="отчёт-день-" + str(day) + ".csv",
-                                        filetypes=[("Таблица CSV", "*.csv")])
+def save_report():
+    path, chosen = QFileDialog.getSaveFileName(window, "Сохранить отчёт", "отчёт-день-" + str(day) + ".csv", "Таблица CSV (*.csv)")
     if path == "":
         return
     f = open(path, "w", encoding="utf-8-sig")
@@ -362,11 +352,10 @@ def save_report(event=None):
 
 def fill_summary():
     stats = center.calculate_statistics(objects, tickets)
-    queue_size = stats["center"] + stats["work"]
-    ui.kpi_set(kpi_alarm, str(stats["alarm"]), "датчиков за границей аварии", stats["alarm"] > 0)
-    ui.kpi_set(kpi_queue, str(queue_size), "в центре и в работе", False)
-    ui.kpi_set(kpi_support, str(stats["new"]), "новых обращений жителей", False)
-    ui.kpi_set(kpi_index, str(round(stats["index_avg"], 1)), "от 0 до 100 по всем объектам", False)
+    set_kpi(kpi_alarm, str(stats["alarm"]), "датчиков за границей аварии", stats["alarm"] > 0)
+    set_kpi(kpi_queue, str(stats["center"] + stats["work"]), "в центре и в работе")
+    set_kpi(kpi_support, str(stats["new"]), "новых обращений жителей")
+    set_kpi(kpi_index, str(round(stats["index_avg"], 1)), "от 0 до 100 по всем объектам")
 
 
 def refresh_all():
@@ -414,28 +403,39 @@ def poll():
     if changed:
         refresh_all()
     update_emulator_state()
-    root.after(1000, poll)
 
 
-def support_button(row_id, label):
-    t = people.find_by_id(tickets, row_id)
+def support_ticket():
+    t = people.find_by_id(tickets, selected_id(support_table))
+    if t is None:
+        show_message("Нет выбора", "Сначала выберите обращение в таблице.")
+    return t
+
+
+def support_forward():
+    t = support_ticket()
     if t is None:
         return
-    if label == "Закрыть":
-        people.close(t)
-        answer(t)
-        add_log("поддержка закрыла обращение №" + str(t["id"]))
-    else:
-        people.forward(t)
-        answer(t)
-        add_log("поддержка передала обращение №" + str(t["id"]) + " в центр")
+    people.forward(t)
+    answer(t)
+    add_log("поддержка передала обращение №" + str(t["id"]) + " в центр")
+    refresh_all()
+
+
+def support_close():
+    t = support_ticket()
+    if t is None:
+        return
+    people.close(t)
+    answer(t)
+    add_log("поддержка закрыла обращение №" + str(t["id"]))
     refresh_all()
 
 
 def selected_queue_ticket():
-    t = people.find_by_id(tickets, ui.table_selected(queue_table))
+    t = people.find_by_id(tickets, selected_id(queue_table))
     if t is None:
-        ui.message(root, "Нет выбора", "Сначала выберите обращение в таблице.")
+        show_message("Нет выбора", "Сначала выберите обращение в таблице.")
     return t
 
 
@@ -444,7 +444,7 @@ def take_ticket():
     if t is None:
         return
     if t["status"] == "в работе":
-        ui.message(root, "Уже в работе", "Это обращение уже в работе.")
+        show_message("Уже в работе", "Это обращение уже в работе.")
         return
     center.take(t)
     answer(t)
@@ -467,7 +467,7 @@ def solve_ticket():
     refresh_all()
 
 
-def next_day(event=None):
+def next_day():
     global day
     center.new_day(objects, tickets)
     day += 1
@@ -476,9 +476,9 @@ def next_day(event=None):
     refresh_all()
 
 
-def reset_all(event=None):
+def reset_all():
     global objects, tickets, day
-    if not ui.confirm(root, "Начать с начала", "Вернуть начальные объекты и обращения? Сохранённые данные пропадут.", "Сбросить"):
+    if not ask("Начать с начала", "Вернуть начальные объекты и обращения? Сохранённые данные пропадут.", "Сбросить"):
         return
     storage.erase()
     objects = data.start_objects()
@@ -493,22 +493,16 @@ def reset_all(event=None):
     fill_objects()
 
 
-def quit_app(event=None):
-    channel.stop(channel.CENTER_PULSE)
-    root.destroy()
-
-
-def open_emulator(event=None):
+def open_emulator():
     if channel.is_alive(channel.EMULATOR_PULSE):
-        ui.message(root, "Эмулятор", "Эмулятор уже запущен.")
+        show_message("Эмулятор", "Эмулятор уже запущен.")
         return
     channel.open_program("emulator_app.py")
 
 
-def open_cabinet(event=None):
+def open_cabinet():
     storage.save(objects, tickets, day)
-    if not channel.open_cabinet():
-        ui.message(root, "Кабинет", "Для кабинета нужна библиотека PySide6. Установите её командой: pip install PySide6")
+    channel.open_program("cabinet_app.py")
 
 
 def show_about():
@@ -516,11 +510,32 @@ def show_about():
             "Приоритет = 0.5 × опасность + 0.3 × масштаб + 0.2 × дни ожидания (не больше 5). "
             "При аварии уровень объекта всегда «критично». Неисправный или зависший датчик зовёт техника КИПиА, "
             "авария зовёт профильную службу. Вызовы служб учебные.")
-    ui.message(root, "Центр управления ЖК и зданиями", text)
+    show_message("Центр управления ЖК и зданиями", text)
 
 
-def save_dialog(event=None):
-    form = read_form(dialog_id)
+def read_form():
+    name = d_name.text().strip()
+    address = d_address.text().strip()
+    rooms = d_rooms.text().strip()
+    error = ""
+    if name == "" or address == "":
+        error = "Название и адрес не должны быть пустыми."
+    elif ";" in name or ";" in address:
+        error = "В названии и адресе нельзя использовать точку с запятой."
+    elif not checks.is_int(rooms) or int(rooms) < 1 or int(rooms) > 5000:
+        error = "Квартир или помещений: целое число от 1 до 5000."
+    else:
+        for obj in objects:
+            if obj["name"].lower() == name.lower() and obj["id"] != dialog_id:
+                error = "Объект с таким названием уже есть."
+    set_message(d_error, error)
+    if error != "":
+        return None
+    return {"name": name, "kind": d_kind.currentText(), "address": address, "rooms": int(rooms)}
+
+
+def save_dialog():
+    form = read_form()
     if form is None:
         return
     if dialog_id is None:
@@ -540,108 +555,83 @@ def save_dialog(event=None):
         obj["rooms"] = form["rooms"]
         add_log("изменён объект " + obj["name"])
     channel.send(channel.COMMANDS, center.object_line(obj))
-    ui.dialog_cancel()
+    dialog.accept()
     refresh_all()
     fill_objects()
 
 
-def read_form(skip_id):
-    name = ui.field_get(d_name).strip()
-    kind = ui.select_get(d_kind)
-    address = ui.field_get(d_address).strip()
-    rooms = ui.field_get(d_rooms).strip()
-    error = ""
-    if name == "" or address == "":
-        error = "Название и адрес не должны быть пустыми."
-    elif ";" in name or ";" in address:
-        error = "В названии и адресе нельзя использовать точку с запятой."
-    elif not checks.is_int(rooms) or int(rooms) < 1 or int(rooms) > 5000:
-        error = "Квартир или помещений: целое число от 1 до 5000."
-    else:
-        for obj in objects:
-            if obj["name"].lower() == name.lower() and obj["id"] != skip_id:
-                error = "Объект с таким названием уже есть."
-    d_error.config(text=error)
-    ui.field_error(d_name, error != "" and (name == "" or error.startswith("Объект с таким")))
-    if error != "":
-        return None
-    return {"name": name, "kind": kind, "address": address, "rooms": int(rooms)}
+def delete_from_dialog():
+    obj_id = dialog_id
+    dialog.reject()
+    delete_object(obj_id)
 
 
 def open_dialog(obj_id):
-    global dialog_id, d_name, d_kind, d_address, d_rooms, d_error
-    if len(ui.dialogs) > 0:
-        return
+    global dialog_id, dialog, d_name, d_kind, d_address, d_rooms, d_error
     dialog_id = obj_id
     title = "Новый объект"
     hint = "Объект появится в справочнике и в эмуляторе. Датчики стартуют в норме."
     if obj_id is not None:
         title = "Изменить объект"
         hint = "Изменения сразу уйдут в эмулятор."
-    win = ui.dialog(root, 520)
-    ui.dialog_title(win, title, hint)
-    form = tk.Frame(win.inner, bg=ui.SURFACE)
-    form.pack(fill="x", pady=(20, 0))
-    ui.label(form, "Название", "small_m").pack(anchor="w", pady=(0, 8))
-    d_name = ui.field(form)
-    d_name.pack(fill="x")
-    ui.label(form, "Тип", "small_m").pack(anchor="w", pady=(16, 8))
-    d_kind = ui.select(form, sorted(data.KINDS))
-    ui.select_set(d_kind, "ЖК")
-    d_kind.pack(fill="x")
-    ui.label(form, "Адрес", "small_m").pack(anchor="w", pady=(16, 8))
-    d_address = ui.field(form)
-    d_address.pack(fill="x")
-    ui.label(form, "Квартир или помещений", "small_m").pack(anchor="w", pady=(16, 8))
-    d_rooms = ui.field(form)
-    d_rooms.pack(fill="x")
-    d_error = ui.label(form, "", "error")
-    d_error.pack(anchor="w", pady=(10, 0))
-    row = tk.Frame(win.inner, bg=ui.SURFACE)
-    row.pack(fill="x", pady=(16, 0))
+    dialog = QDialog(window)
+    dialog.setWindowTitle(title)
+    dialog.setFixedWidth(520)
+    lay = QVBoxLayout(dialog)
+    lay.setContentsMargins(28, 28, 28, 28)
+    lay.setSpacing(14)
+    lay.addWidget(make_label(title, "h2"))
+    lay.addWidget(make_label(hint, "muted"))
+    d_name = make_field("Название")
+    d_kind = QComboBox()
+    d_kind.addItems(sorted(data.KINDS))
+    d_kind.setCurrentText("ЖК")
+    d_address = make_field("Адрес")
+    d_rooms = make_field("Например 120")
+    lay.addWidget(with_caption("Название", d_name))
+    lay.addWidget(with_caption("Тип", d_kind))
+    lay.addWidget(with_caption("Адрес", d_address))
+    lay.addWidget(with_caption("Квартир или помещений", d_rooms))
+    d_error = make_label("", "msg")
+    lay.addWidget(d_error)
+    row = QHBoxLayout()
     if obj_id is not None:
-        ui.button(row, "Удалить", delete_from_dialog, "soft").pack(side="left")
-        ui.button(row, "Сохранить изменения", save_dialog, "primary").pack(side="right")
-    else:
-        ui.button(row, "Сохранить", save_dialog, "primary").pack(side="right")
-    ui.button(row, "Отмена", ui.dialog_cancel, "secondary").pack(side="right", padx=12)
-    win.bind("<Return>", save_dialog)
+        row.addWidget(make_button("Удалить", "soft", delete_from_dialog))
+    row.addStretch()
+    row.addWidget(make_button("Отмена", "", dialog.reject))
+    save = make_button("Сохранить изменения" if obj_id is not None else "Сохранить", "primary", save_dialog)
+    save.setDefault(True)
+    row.addWidget(save)
+    lay.addLayout(row)
     if obj_id is not None:
         obj = people.find_by_id(objects, obj_id)
-        ui.field_set(d_name, obj["name"])
-        ui.select_set(d_kind, obj["kind"])
-        ui.field_set(d_address, obj["address"])
-        ui.field_set(d_rooms, str(obj["rooms"]))
-    ui.dialog_show(win)
-    d_name.entry.focus_set()
+        d_name.setText(obj["name"])
+        d_kind.setCurrentText(obj["kind"])
+        d_address.setText(obj["address"])
+        d_rooms.setText(str(obj["rooms"]))
+    dialog.exec()
 
 
-def add_dialog(event=None):
+def add_dialog():
     open_dialog(None)
 
 
-def edit_dialog(event=None):
-    obj_id = ui.table_selected(objects_table)
+def edit_dialog():
+    obj_id = selected_id(objects_table)
     if obj_id is None:
-        ui.message(root, "Нет выбора", "Сначала выберите объект в таблице.")
+        show_message("Нет выбора", "Сначала выберите объект в таблице.")
         return
     open_dialog(obj_id)
 
 
-def objects_button(row_id, label):
-    open_dialog(row_id)
+def on_objects_double(row, col):
+    edit_dialog()
 
 
-def delete_from_dialog():
-    obj_id = dialog_id
-    ui.dialog_cancel()
-    delete_object(obj_id)
-
-
-def delete_selected(event=None):
-    obj_id = ui.table_selected(objects_table)
+def delete_selected():
+    obj_id = selected_id(objects_table)
     if obj_id is None:
-        ui.message(root, "Нет выбора", "Сначала выберите объект в таблице.")
+        show_message("Нет выбора", "Сначала выберите объект в таблице.")
         return
     delete_object(obj_id)
 
@@ -656,7 +646,7 @@ def delete_object(obj_id):
             count += 1
     text = ("Вместе с объектом удалятся все его обращения: " + str(count) + ". Эмулятор тоже уберёт этот объект. "
             "Отменить удаление нельзя.")
-    if not ui.confirm(root, "Удалить «" + obj["name"] + "»?", text, "Удалить"):
+    if not ask("Удалить «" + obj["name"] + "»?", text, "Удалить"):
         return
     objects.remove(obj)
     for i in range(len(tickets) - 1, -1, -1):
@@ -668,274 +658,333 @@ def delete_object(obj_id):
     fill_objects()
 
 
-def open_file_menu(anchor):
-    ui.popup_menu(root, anchor, [
-        ("Новый объект", "Ctrl+N", add_dialog), ("Новый день", "Ctrl+D", next_day), None,
-        ("Открыть эмулятор", "Ctrl+E", open_emulator), ("Кабинет и экспертная оценка", "Ctrl+K", open_cabinet), None,
-        ("Выход", "Alt+F4", quit_app)])
+def build_panel():
+    global kpi_alarm, kpi_queue, kpi_support, kpi_index, panel_table, card_title, card_chip_row, card_address
+    global sensor_table, info_mood, info_index, info_formula
+    page, lay, head = make_page("Панель объектов", "Состояние объектов по датчикам и оценкам жителей. Сообщения от эмулятора приходят каждую секунду.")
+    head.addWidget(make_button("Добавить объект", "soft", add_dialog))
+    kpis = QHBoxLayout()
+    kpis.setSpacing(16)
+    kpi_alarm = make_kpi("Аварий сейчас", "датчиков за границей аварии")
+    kpi_queue = make_kpi("Проблем в очереди", "в центре и в работе")
+    kpi_support = make_kpi("Ждут поддержку", "новых обращений жителей")
+    kpi_index = make_kpi("Средний индекс", "от 0 до 100 по всем объектам")
+    for kpi in (kpi_alarm, kpi_queue, kpi_support, kpi_index):
+        kpis.addWidget(kpi[0], 1)
+    lay.addLayout(kpis)
+    main = QHBoxLayout()
+    main.setSpacing(24)
+    table_card, tl = make_card()
+    panel_table = make_table(["№", "Объект", "Датчики", "Индекс", "Уровень", "Открыто"], [40, 0, 110, 80, 140, 80])
+    panel_table.currentCellChanged.connect(on_panel_row)
+    tl.addWidget(panel_table)
+    main.addWidget(table_card, 1, Qt.AlignmentFlag.AlignTop)
+    side, sl = make_card()
+    side.setFixedWidth(440)
+    title_row = QHBoxLayout()
+    card_title = make_label("", "h2")
+    title_row.addWidget(card_title, 1)
+    card_chip_row = QHBoxLayout()
+    title_row.addLayout(card_chip_row)
+    sl.addLayout(title_row)
+    card_address = make_label("", "small")
+    sl.addWidget(card_address)
+    sensor_table = make_table(["", "", "", ""], [120, 80, 70, 0], header=False, row_height=40)
+    sl.addWidget(sensor_table)
+    info_mood = make_label("", "muted")
+    info_index = make_label("", "cardtitle")
+    info_formula = make_label("", "muted")
+    sl.addWidget(info_mood)
+    sl.addWidget(info_index)
+    sl.addWidget(info_formula)
+    sl.addWidget(make_label("При аварии уровень всегда «критично», какой бы ни был индекс.", "small"))
+    sl.addWidget(make_button("Показать в очереди", "soft", go_queue))
+    sl.addStretch()
+    main.addWidget(side, 0, Qt.AlignmentFlag.AlignTop)
+    lay.addLayout(main)
+    lay.addStretch()
+    return page
 
 
-def open_objects_menu(anchor):
-    ui.popup_menu(root, anchor, [
-        ("Новый объект", "Ctrl+N", add_dialog), ("Изменить выбранный", "", edit_dialog),
-        ("Удалить выбранный", "", delete_selected)])
+def build_support():
+    global support_table
+    page, lay, head = make_page("Поддержка", "Новые обращения жителей. Настоящие проблемы передаём в центр, остальное закрываем.")
+    card, cl = make_card()
+    support_table = make_table(["№", "Объект", "Категория", "Кого касается", "Ждёт", "Текст обращения"], [50, 200, 130, 130, 80, 0])
+    cl.addWidget(support_table)
+    lay.addWidget(card)
+    row = QHBoxLayout()
+    row.addWidget(make_button("Передать в центр", "primary", support_forward))
+    row.addWidget(make_button("Закрыть", "", support_close))
+    row.addStretch()
+    lay.addLayout(row)
+    lay.addWidget(make_label("Если такая проблема уже открыта, новое обращение не создаётся: жалобы одной категории по одному объекту собираются в одно.", "small"))
+    lay.addStretch()
+    return page
 
 
-def open_view_menu(anchor):
-    ui.popup_menu(root, anchor, [
-        ("Панель", "", go_panel), ("Поддержка", "", go_support), ("Очередь проблем", "", go_queue),
-        ("Рейтинг", "", go_rating), ("Объекты", "", go_objects), ("Отчёт", "", go_report), ("Журнал", "", go_log)])
+def build_queue():
+    global queue_table, queue_hint
+    page, lay, head = make_page("Очередь проблем", "Приоритет = 0.5 × опасность + 0.3 × масштаб + 0.2 × дни ожидания (не больше 5). Сверху то, что делать первым.")
+    card, cl = make_card()
+    queue_table = make_table(["Место", "Приоритет", "Объект", "Категория", "Источник", "Масштаб", "Ждёт", "Статус", "Текст"],
+                             [70, 100, 180, 120, 100, 110, 80, 110, 0])
+    queue_table.currentCellChanged.connect(on_queue_row)
+    cl.addWidget(queue_table)
+    lay.addWidget(card)
+    row = QHBoxLayout()
+    row.addWidget(make_button("Отметить решённой", "primary", solve_ticket))
+    row.addWidget(make_button("Взять в работу", "", take_ticket))
+    queue_hint = make_label("", "muted")
+    row.addWidget(queue_hint, 1)
+    lay.addLayout(row)
+    lay.addStretch()
+    return page
 
 
-def open_help_menu(anchor):
-    ui.popup_menu(root, anchor, [
-        ("О программе", "", show_about), None, ("Отправить данные эмулятору", "", resend),
-        ("Начать с начала", "", reset_all)])
+def build_rating():
+    global rating_table
+    page, lay, head = make_page("Рейтинг объектов", "Сначала объекты без аварий, внутри по индексу. D датчики, R оценки жителей, T открытые обращения.")
+    main = QHBoxLayout()
+    main.setSpacing(24)
+    card, cl = make_card()
+    rating_table = make_table(["Место", "Объект", "Индекс", "D", "R", "T", "Уровень"], [70, 0, 90, 70, 70, 70, 170])
+    cl.addWidget(rating_table)
+    main.addWidget(card, 1)
+    how, hl = make_card()
+    how.setFixedWidth(380)
+    hl.addWidget(make_label("Как считается индекс", "h2"))
+    hl.addWidget(make_label("Индекс = 0.5 × D + 0.3 × R + 0.2 × T", "cardtitle"))
+    for part, text in [("D · датчики", "норма 100, внимание 50, авария 0, среднее по датчикам"),
+                       ("R · жители", "средняя оценка / 5 × 100"),
+                       ("T · обращения", "100 минус 20 за каждое открытое")]:
+        hl.addWidget(make_label(part, "small"))
+        hl.addWidget(make_label(text, "muted"))
+    for chip_text, rule in [("в порядке", "80 и выше"), ("есть замечания", "60-79"), ("плохо", "40-59"),
+                            ("критично", "ниже 40 или есть авария")]:
+        row = QHBoxLayout()
+        row.addWidget(make_chip(chip_text, chip_level(chip_text)))
+        row.addWidget(make_label(rule, "small"), 1)
+        hl.addLayout(row)
+    hl.addStretch()
+    main.addWidget(how, 0, Qt.AlignmentFlag.AlignTop)
+    lay.addLayout(main)
+    lay.addStretch()
+    return page
 
 
-ui.prepare()
-root = tk.Tk()
-if channel.is_alive(channel.CENTER_PULSE):
-    root.withdraw()
-    messagebox.showinfo("Центр управления", "Центр управления уже запущен.")
-    sys.exit()
-ui.setup(root)
-restored = load_saved()
-root.protocol("WM_DELETE_WINDOW", quit_app)
-root.title("Центр управления ЖК и зданиями")
-win_w = min(1440, root.winfo_screenwidth() - 40)
-win_h = min(900, root.winfo_screenheight() - 90)
-root.geometry(str(win_w) + "x" + str(win_h) + "+" + str((root.winfo_screenwidth() - win_w) // 2) + "+20")
-root.minsize(1100, 680)
+def build_objects():
+    global search_field, found_label, objects_table
+    page, lay, head = make_page("Объекты", "Справочник домов и зданий. Новый объект сразу появляется в эмуляторе с датчиками в норме.")
+    head.addWidget(make_button("Добавить объект", "primary", add_dialog))
+    search = QHBoxLayout()
+    search_field = make_field("Поиск по названию и адресу")
+    search_field.setFixedWidth(380)
+    search_field.textChanged.connect(on_search)
+    found_label = make_label("", "muted", False)
+    search.addWidget(search_field)
+    search.addWidget(found_label)
+    search.addStretch()
+    lay.addLayout(search)
+    card, cl = make_card()
+    objects_table = make_table(["№", "Название", "Тип", "Адрес", "Помещений", "Датчики"], [50, 0, 130, 220, 110, 130])
+    objects_table.cellDoubleClicked.connect(on_objects_double)
+    cl.addWidget(objects_table)
+    lay.addWidget(card)
+    row = QHBoxLayout()
+    row.addWidget(make_button("Изменить выбранный", "", edit_dialog))
+    row.addWidget(make_button("Удалить выбранный", "soft", delete_selected))
+    row.addStretch()
+    lay.addLayout(row)
+    lay.addStretch()
+    return page
 
-topbar = tk.Frame(root, bg=ui.SURFACE, height=40)
-topbar.pack(side="top", fill="x")
-topbar.pack_propagate(False)
-tk.Frame(root, bg=ui.BORDER, height=1).pack(side="top", fill="x")
-ui.logo(topbar, "ЖК", ui.ACCENT, ui.ON_ACCENT).pack(side="left", padx=(14, 10))
-tk.Label(topbar, text="Центр управления ЖК и зданиями", font=ui.SMALL_M, fg=ui.TEXT, bg=ui.SURFACE).pack(side="left")
-ui.menu_label(topbar, "Файл", open_file_menu).pack(side="left", padx=(24, 2))
-ui.menu_label(topbar, "Объекты", open_objects_menu).pack(side="left", padx=2)
-ui.menu_label(topbar, "Вид", open_view_menu).pack(side="left", padx=2)
-ui.menu_label(topbar, "Справка", open_help_menu).pack(side="left", padx=2)
-status_label = tk.Label(topbar, text="", font=ui.SMALL, fg=ui.MUTED, bg=ui.SURFACE)
-status_label.pack(side="right", padx=(8, 20))
-status_dot = ui.dot(topbar, ui.FAINT)
-status_dot.pack(side="right")
 
-shell = tk.Frame(root, bg=ui.CANVAS)
-shell.pack(side="top", fill="both", expand=True)
-sidebar = tk.Frame(shell, bg=ui.SURFACE, width=248)
-sidebar.pack(side="left", fill="y")
-sidebar.pack_propagate(False)
-tk.Frame(shell, bg=ui.BORDER, width=1).pack(side="left", fill="y")
+def build_report():
+    global report_title, report_kpi, report_left, report_right
+    page, lay, head = make_page("Отчёт", "Итоги по всем объектам и обращениям. Обновляется вместе с данными.")
+    report_title = page.findChild(QLabel, "h1")
+    head.addWidget(make_button("Обновить", "", refresh_all))
+    head.addWidget(make_button("Сохранить в CSV", "soft", save_report))
+    kpis = QHBoxLayout()
+    kpis.setSpacing(16)
+    report_kpi = []
+    for title in ["Датчиков в норме", "Средний индекс", "Оценок жителей", "Средний приоритет"]:
+        kpi = make_kpi(title, "")
+        report_kpi.append(kpi)
+        kpis.addWidget(kpi[0], 1)
+    lay.addLayout(kpis)
+    two = QHBoxLayout()
+    two.setSpacing(24)
+    left, ll = make_card()
+    ll.addWidget(make_label("Объекты и датчики", "h2"))
+    report_left = make_table(["", ""], [0, 220], header=False, row_height=46)
+    ll.addWidget(report_left)
+    right, rl = make_card()
+    rl.addWidget(make_label("Обращения", "h2"))
+    report_right = make_table(["", ""], [0, 120], header=False, row_height=46)
+    rl.addWidget(report_right)
+    two.addWidget(left, 1)
+    two.addWidget(right, 1)
+    lay.addLayout(two)
+    lay.addStretch()
+    return page
 
-brand = ui.new_canvas(sidebar, 208, 30, ui.SURFACE)
-brand.pack(anchor="w", padx=(32, 20), pady=(28, 0))
-ui.base(brand, 0, 12, "Центр управления", ui.H2, ui.TEXT, "w")
-ui.base(brand, 0, 30, "ЖК и здания · диспетчер", ui.SMALL, ui.MUTED, "w")
-nav_box = tk.Frame(sidebar, bg=ui.SURFACE)
-nav_box.pack(fill="x", padx=20, pady=(28, 0))
-nav = {}
-for name in PAGES:
-    nav[name] = ui.nav_item(nav_box, name, show_page)
-    nav[name].pack(fill="x", pady=(0, 4))
 
-dispatcher = ui.new_canvas(sidebar, 224, 36, ui.SURFACE)
-dispatcher.pack(side="bottom", anchor="w", padx=(24, 0), pady=(28, 24))
-dispatcher.create_window(0, 0, window=ui.circle(dispatcher, 36, ui.ACCENT_CONTAINER, "АД", ui.ACCENT), anchor="nw")
-ui.base(dispatcher, 48, 15, "Айгерим Д.", ui.BODY_M, ui.TEXT, "w")
-ui.base(dispatcher, 48, 31.5, "диспетчер · смена до 20:00", ui.SMALL, ui.MUTED, "w")
-day_card = ui.card(sidebar, 16, 16, ui.CANVAS, None, bg=ui.SURFACE)
-day_card.configure(height=145)
-day_card.pack(side="bottom", fill="x", padx=20)
-day_canvas = ui.new_canvas(day_card.inner, 175, 63, ui.CANVAS)
-day_canvas.pack(anchor="w")
-ui.button(day_card.inner, "Новый день", next_day, "secondary").pack(fill="x", pady=(6, 0))
+def build_log():
+    global log_filter, log_table
+    page, lay, head = make_page("Журнал", "Что пришло от эмулятора и что сделал центр. Новое сверху.")
+    log_filter = QComboBox()
+    log_filter.addItems(LOG_FILTERS)
+    log_filter.setFixedWidth(260)
+    log_filter.currentIndexChanged.connect(on_log_filter)
+    lay.addWidget(log_filter)
+    card, cl = make_card()
+    log_table = make_table(["", "", ""], [170, 110, 0], header=False, row_height=48)
+    cl.addWidget(log_table)
+    lay.addWidget(card)
+    lay.addStretch()
+    return page
 
-content = tk.Frame(shell, bg=ui.CANVAS)
-content.pack(side="left", fill="both", expand=True)
-content.grid_rowconfigure(0, weight=1)
-content.grid_columnconfigure(0, weight=1)
-pages = {}
 
-panel_page = ui.page(content, "Панель объектов", "Состояние объектов по датчикам и оценкам жителей. Сообщения от эмулятора приходят каждую секунду.")
-pages["Панель"] = panel_page
-ui.button(panel_page.actions, "Добавить объект", add_dialog, "outline").pack()
-kpi_row = tk.Frame(panel_page, bg=ui.CANVAS)
-kpi_row.pack(fill="x", pady=(0, 24))
-kpi_alarm = ui.kpi(kpi_row, "Аварий сейчас", "датчиков за границей аварии")
-kpi_queue = ui.kpi(kpi_row, "Проблем в очереди", "в центре и в работе")
-kpi_support = ui.kpi(kpi_row, "Ждут поддержку", "новых обращений жителей")
-kpi_index = ui.kpi(kpi_row, "Средний индекс", "от 0 до 100 по всем объектам")
-for k in (kpi_alarm, kpi_queue, kpi_support):
-    k.pack(side="left", fill="x", expand=True, padx=(0, 16))
-kpi_index.pack(side="left", fill="x", expand=True)
-main_row = tk.Frame(panel_page, bg=ui.CANVAS)
-main_row.pack(fill="both", expand=True)
-side = ui.card(main_row, 20, 24)
-side.configure(width=380)
-side.pack(side="right", fill="y", padx=(24, 0))
-side.pack_propagate(False)
-table_card = ui.card(main_row, 20, 12)
-table_card.pack(side="left", fill="both", expand=True)
-panel_table = ui.table(table_card.inner, [("№", 28, "r", "muted"), ("Объект", 0, "l", "name"), ("Датчики", 92, "l"),
-                                          ("Индекс", 56, "r", "bold"), ("Уровень", 128, "l"), ("Открыто", 60, "r")])
-panel_table.pack(fill="both", expand=True)
-panel_table.on_select = fill_card
-head = tk.Frame(side.inner, bg=ui.SURFACE)
-head.pack(fill="x")
-card_title = ui.label(head, "", "h2")
-card_title.pack(side="left")
-card_chip = ui.chip(head, "")
-card_chip.pack(side="right")
-card_address = ui.label(side.inner, "", "small")
-card_address.pack(anchor="w", pady=(2, 14))
-sensor_table = ui.table(side.inner, [("", 100, "l"), ("", 64, "r", "name"), ("", 52, "r", "small"), ("", 0, "r")],
-                        row_h=40, head_h=0, gap=10, pad=0, selectable=False)
-sensor_table.body.configure(height=240)
-sensor_table.pack(fill="x")
-info_canvas = ui.new_canvas(side.inner, 330, 141, ui.SURFACE)
-info_canvas.pack(fill="x")
-ui.button(side.inner, "Показать в очереди", go_queue, "outline").pack(fill="x")
+def build_menu():
+    global status_label
+    bar = window.menuBar()
+    file_menu = bar.addMenu("Файл")
+    add_action(file_menu, "Новый объект", "Ctrl+N", add_dialog)
+    add_action(file_menu, "Новый день", "Ctrl+D", next_day)
+    file_menu.addSeparator()
+    add_action(file_menu, "Открыть эмулятор", "Ctrl+E", open_emulator)
+    add_action(file_menu, "Кабинет и экспертная оценка", "Ctrl+K", open_cabinet)
+    file_menu.addSeparator()
+    add_action(file_menu, "Выход", "Ctrl+Q", window.close)
+    objects_menu = bar.addMenu("Объекты")
+    add_action(objects_menu, "Новый объект", "", add_dialog)
+    add_action(objects_menu, "Изменить выбранный", "", edit_dialog)
+    add_action(objects_menu, "Удалить выбранный", "", delete_selected)
+    help_menu = bar.addMenu("Справка")
+    add_action(help_menu, "О программе", "", show_about)
+    help_menu.addSeparator()
+    add_action(help_menu, "Отправить данные эмулятору", "", resend)
+    add_action(help_menu, "Начать с начала", "", reset_all)
+    status_label = make_label("", "status", False)
+    bar.setCornerWidget(status_label)
 
-support_page = ui.page(content, "Поддержка", "Новые обращения жителей. Настоящие проблемы передаём в центр, остальное закрываем.")
-pages["Поддержка"] = support_page
-table_card = ui.card(support_page, 20, 12, auto="h")
-table_card.pack(fill="x")
-support_table = ui.table(table_card.inner, [("№", 28, "r", "muted"), ("Объект", 170, "l", "name"), ("Категория", 110, "l"),
-                                            ("Кого касается", 110, "l"), ("Ждёт", 56, "r"),
-                                            ("Текст обращения", 0, "l", "muted"), ("Действия", 250, "l")], row_h=64, fit=True)
-support_table.pack(fill="x")
-support_table.on_button = support_button
-ui.label(support_page, "Если такая проблема уже открыта, новое обращение не создаётся: жалобы одной категории по одному объекту собираются в одно.", "small").pack(anchor="w", pady=(24, 0))
 
-queue_page = ui.page(content, "Очередь проблем", "Приоритет = 0.5 × опасность + 0.3 × масштаб + 0.2 × дни ожидания (не больше 5). Сверху то, что делать первым.")
-pages["Очередь проблем"] = queue_page
-table_card = ui.card(queue_page, 20, 12, auto="h")
-table_card.pack(fill="x")
-queue_table = ui.table(table_card.inner, [("Место", 44, "r", "muted"), ("Приоритет", 76, "r"), ("Объект", 170, "l", "name"),
-                                          ("Категория", 110, "l"), ("Источник", 84, "l"), ("Масштаб", 84, "l"),
-                                          ("Ждёт", 52, "r"), ("Статус", 96, "l"), ("Текст", 0, "l", "muted")], row_h=52, fit=True)
-queue_table.pack(fill="x")
-queue_table.on_select = fill_queue_hint
-actions = tk.Frame(queue_page, bg=ui.CANVAS)
-actions.pack(fill="x", pady=(24, 0))
-ui.button(actions, "Отметить решённой", solve_ticket, "primary").pack(side="left")
-ui.button(actions, "Взять в работу", take_ticket, "secondary").pack(side="left", padx=12)
-queue_hint = ui.label(actions, "", "muted")
-queue_hint.pack(side="left")
+def build_shell():
+    global nav, content, day_title
+    shell = QWidget()
+    lay = QHBoxLayout(shell)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(0)
+    side = QFrame()
+    side.setObjectName("sidebar")
+    side.setFixedWidth(248)
+    sl = QVBoxLayout(side)
+    sl.setContentsMargins(20, 28, 20, 24)
+    sl.addWidget(make_label("Центр управления", "h2", False))
+    sl.addWidget(make_label("ЖК и здания · диспетчер", "muted", False))
+    sl.addSpacing(24)
+    nav = QListWidget()
+    nav.setObjectName("nav")
+    nav.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    for name in PAGES:
+        item = QListWidgetItem(name)
+        item.setData(Qt.ItemDataRole.UserRole, name)
+        nav.addItem(item)
+    nav.currentRowChanged.connect(on_nav)
+    sl.addWidget(nav, 1)
+    day_card, dl = make_card()
+    day_title = make_label("День 1", "cardtitle")
+    dl.addWidget(day_title)
+    dl.addWidget(make_label("Новый день обнуляет оценки и прибавляет день ожидания обращениям", "small"))
+    dl.addWidget(make_button("Новый день", "", next_day))
+    day_card.setMinimumHeight(170)
+    sl.addWidget(day_card)
+    lay.addWidget(side)
+    content = QStackedWidget()
+    lay.addWidget(content, 1)
+    pages["Панель"] = build_panel()
+    pages["Поддержка"] = build_support()
+    pages["Очередь проблем"] = build_queue()
+    pages["Рейтинг"] = build_rating()
+    pages["Объекты"] = build_objects()
+    pages["Отчёт"] = build_report()
+    pages["Журнал"] = build_log()
+    for name in PAGES:
+        holders[name] = scrolled(pages[name])
+        content.addWidget(holders[name])
+    return shell
 
-rating_page = ui.page(content, "Рейтинг объектов", "Сначала объекты без аварий, внутри по индексу. D датчики, R оценки жителей, T открытые обращения.")
-pages["Рейтинг"] = rating_page
-rating_row = tk.Frame(rating_page, bg=ui.CANVAS)
-rating_row.pack(fill="both", expand=True)
-how = ui.card(rating_row, 20, 24, auto="h")
-how.configure(width=380)
-how.pack(side="right", anchor="n", padx=(24, 0))
-table_card = ui.card(rating_row, 20, 12, auto="h")
-table_card.pack(side="left", fill="x", expand=True, anchor="n")
-rating_table = ui.table(table_card.inner, [("Место", 44, "r", "muted"), ("Объект", 0, "l", "name"), ("Индекс", 60, "r", "bold"),
-                                           ("D", 48, "r"), ("R", 48, "r"), ("T", 40, "r"), ("Уровень", 128, "l")], row_h=52, fit=True)
-rating_table.pack(fill="x")
-rating_table.on_select = None
-ui.label(how.inner, "Как считается индекс", "h2").pack(anchor="w")
-formula = ui.label(how.inner, "Индекс = 0.5 × D + 0.3 × R + 0.2 × T", "card")
-formula.config(fg=ui.ACCENT)
-formula.pack(anchor="w", pady=(12, 0))
-for part, text in [("D · датчики", "норма 100, внимание 50, авария 0, среднее по датчикам"),
-                   ("R · жители", "средняя оценка / 5 × 100"),
-                   ("T · обращения", "100 минус 20 за каждое открытое")]:
-    ui.label(how.inner, part, "body_m").pack(anchor="w", pady=(12, 0))
-    ui.label(how.inner, text, "small").pack(anchor="w")
-for chip_text, rule in [("в порядке", "80 и выше"), ("есть замечания", "60-79"), ("плохо", "40-59"),
-                        ("критично", "ниже 40 или есть авария")]:
-    lv = tk.Frame(how.inner, bg=ui.SURFACE)
-    lv.pack(fill="x", pady=(14, 0))
-    ui.chip(lv, chip_text).pack(side="left")
-    ui.label(lv, rule, "small").pack(side="left", padx=(12, 0))
 
-objects_page = ui.page(content, "Объекты", "Справочник домов и зданий. Новый объект сразу появляется в эмуляторе с датчиками в норме.")
-pages["Объекты"] = objects_page
-ui.button(objects_page.actions, "Добавить объект", add_dialog, "primary").pack()
-search_row = tk.Frame(objects_page, bg=ui.CANVAS)
-search_row.pack(fill="x", pady=(0, 24))
-search_field = ui.field(search_row, 380, True)
-search_field.pack(side="left")
-search_field.entry.bind("<KeyRelease>", search_objects)
-found_label = ui.label(search_row, "", "muted")
-found_label.pack(side="left", padx=(16, 0))
-table_card = ui.card(objects_page, 20, 12, auto="h")
-table_card.pack(fill="x")
-objects_table = ui.table(table_card.inner, [("№", 28, "r", "muted"), ("Название", 0, "l", "name"), ("Тип", 120, "l"),
-                                            ("Адрес", 200, "l", "muted"), ("Помещений", 96, "r"), ("Датчики", 92, "l"),
-                                            ("", 112, "r")], row_h=56, fit=True)
-objects_table.pack(fill="x")
-objects_table.on_button = objects_button
+def build_toast():
+    global toast, toast_title, toast_text, toast_timer
+    toast = QFrame(window)
+    toast.setObjectName("toast")
+    lay = QHBoxLayout(toast)
+    lay.setContentsMargins(20, 14, 20, 14)
+    lay.setSpacing(16)
+    texts = QVBoxLayout()
+    toast_title = make_label("", "cardtitle", False)
+    toast_text = make_label("", "small", False)
+    texts.addWidget(toast_title)
+    texts.addWidget(toast_text)
+    lay.addLayout(texts)
+    lay.addWidget(make_button("Открыть", "lemon", open_queue))
+    toast.hide()
+    toast_timer = QTimer()
+    toast_timer.setSingleShot(True)
+    toast_timer.timeout.connect(hide_toast)
 
-report_page = ui.page(content, "Отчёт за день 1", "Итоги по всем объектам и обращениям. Обновляется вместе с данными.")
-pages["Отчёт"] = report_page
-ui.button(report_page.actions, "Сохранить в CSV", save_report, "outline").pack(side="right", padx=(12, 0))
-ui.button(report_page.actions, "Обновить", refresh_all, "secondary").pack(side="right")
-report_row = tk.Frame(report_page, bg=ui.CANVAS)
-report_row.pack(fill="x", pady=(0, 24))
-report_kpi = []
-for i in range(4):
-    k = ui.kpi(report_row, ["Датчиков в норме", "Средний индекс", "Оценок жителей", "Средний приоритет"][i], "")
-    pad = (0, 16)
-    if i == 3:
-        pad = (0, 0)
-    k.pack(side="left", fill="x", expand=True, padx=pad)
-    report_kpi.append(k)
-two = tk.Frame(report_page, bg=ui.CANVAS)
-two.pack(fill="x")
-left_card = ui.card(two, 20, 24, auto="h")
-left_card.pack(side="left", fill="x", expand=True, padx=(0, 12))
-ui.label(left_card.inner, "Объекты и датчики", "h2").pack(anchor="w", pady=(0, 8))
-report_left = ui.table(left_card.inner, [("", 0, "l", "muted"), ("", 0, "r", "bold")], row_h=46, head_h=0, gap=12, pad=0, selectable=False)
-report_left.body.configure(height=46 * 5)
-report_left.pack(fill="x")
-right_card = ui.card(two, 20, 24, auto="h")
-right_card.pack(side="left", fill="x", expand=True, padx=(12, 0))
-ui.label(right_card.inner, "Обращения", "h2").pack(anchor="w", pady=(0, 8))
-report_right = ui.table(right_card.inner, [("", 0, "l", "muted"), ("", 0, "r", "bold")], row_h=46, head_h=0, gap=12, pad=0, selectable=False)
-report_right.body.configure(height=46 * 5)
-report_right.pack(fill="x")
 
-log_page = ui.page(content, "Журнал", "Что пришло от эмулятора и что сделал центр. Новое сверху.")
-pages["Журнал"] = log_page
-log_pills = ui.pills(log_page, LOG_FILTERS, log_filter)
-log_pills.pack(anchor="w", pady=(0, 24))
-table_card = ui.card(log_page, 20, 12)
-table_card.pack(fill="both", expand=True)
-log_table = ui.table(table_card.inner, [("", 130, "l", "small"), ("", 90, "l"), ("", 0, "l")], row_h=48, head_h=0, selectable=False)
-log_table.pack(fill="both", expand=True)
+def on_quit():
+    channel.stop(channel.CENTER_PULSE)
 
-for name in PAGES:
-    pages[name].grid(row=0, column=0, sticky="nsew")
 
-toast = ui.make_toast(content, open_queue)
+def start():
+    global window, log_table, poll_timer
+    app = make_app()
+    if channel.is_alive(channel.CENTER_PULSE):
+        show_message("Центр управления", "Центр управления уже запущен.")
+        return None
+    restored = load_saved()
+    log_table = None
+    window = QMainWindow()
+    window.setWindowTitle("Центр управления ЖК и зданиями")
+    window.resize(1440, 900)
+    window.setMinimumSize(1100, 680)
+    build_menu()
+    window.setCentralWidget(build_shell())
+    build_toast()
+    app.aboutToQuit.connect(on_quit)
+    channel.clear(channel.INBOX)
+    channel.restart_commands()
+    channel.beat(channel.CENTER_PULSE)
+    if restored:
+        add_log("данные загружены из файла, день " + str(day))
+    else:
+        for obj in objects:
+            for kind in obj["sensors"]:
+                center.check_sensor(obj, tickets, kind)
+        add_log("центр запущен, ждём сообщения от эмулятора")
+    send_sync()
+    refresh_all()
+    fill_objects()
+    fill_log()
+    show_page("Панель")
+    update_emulator_state()
+    poll_timer = QTimer()
+    poll_timer.timeout.connect(poll)
+    poll_timer.start(1000)
+    return window
 
-root.bind("<Control-n>", add_dialog)
-root.bind("<Control-d>", next_day)
-root.bind("<Control-e>", open_emulator)
-root.bind("<Control-k>", open_cabinet)
 
-channel.clear(channel.INBOX)
-channel.restart_commands()
-channel.beat(channel.CENTER_PULSE)
-if restored:
-    add_log("данные загружены из файла, день " + str(day))
-else:
-    for obj in objects:
-        for kind in obj["sensors"]:
-            center.check_sensor(obj, tickets, kind)
-    add_log("центр запущен, ждём сообщения от эмулятора")
-send_sync()
-refresh_all()
-fill_objects()
-fill_log()
-show_page("Панель")
-update_emulator_state()
-root.after(1000, poll)
-root.mainloop()
+def main():
+    if start() is None:
+        sys.exit()
+    window.show()
+    sys.exit(QApplication.instance().exec())
+
+
+if __name__ == "__main__":
+    main()
