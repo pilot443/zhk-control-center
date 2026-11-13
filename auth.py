@@ -1,0 +1,174 @@
+import os
+import hashlib
+import db
+
+ROLES = ["администратор", "диспетчер", "эксперт"]
+ADMIN = "администратор"
+DISPATCHER = "диспетчер"
+EXPERT = "эксперт"
+
+RIGHTS = {
+    "оценивать": [EXPERT],
+    "считать": [DISPATCHER, ADMIN],
+    "история": [DISPATCHER, ADMIN],
+    "веса": [ADMIN],
+    "пользователи": [ADMIN],
+}
+
+PAGES = {
+    ADMIN: ["кабинет", "оценки", "критерии", "результаты", "история", "пользователи"],
+    DISPATCHER: ["кабинет", "оценки", "критерии", "результаты", "история"],
+    EXPERT: ["кабинет", "оценки", "критерии", "результаты"],
+}
+
+ROLE_TEXT = {
+    ADMIN: "Управляет пользователями и ролями, меняет веса критериев, запускает расчёт, видит историю.",
+    DISPATCHER: "Принимает решение: запускает расчёт, смотрит рекомендации и историю. Оценки не ставит.",
+    EXPERT: "Ставит оценки объектам по критериям и смотрит результаты. Расчёт не запускает.",
+}
+
+DEMO_ACCOUNTS = [
+    ("admin", "Администратор", "admin@zhk.local", "admin123", ADMIN),
+    ("dispatcher", "Диспетчер", "dispatcher@zhk.local", "disp123", DISPATCHER),
+    ("expert1", "Эксперт 1", "expert1@zhk.local", "expert1", EXPERT),
+    ("expert2", "Эксперт 2", "expert2@zhk.local", "expert2", EXPERT),
+    ("expert3", "Эксперт 3", "expert3@zhk.local", "expert3", EXPERT),
+]
+
+ITERATIONS = 120000
+
+
+def can(role, action):
+    return role in RIGHTS[action]
+
+
+def new_salt():
+    return os.urandom(16).hex()
+
+
+def hash_password(password, salt):
+    raw = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt), ITERATIONS)
+    return raw.hex()
+
+
+def check_login_text(login):
+    if len(login) < 3 or len(login) > 20:
+        return "Логин от 3 до 20 знаков."
+    if not login.isascii() or not login.replace("_", "").isalnum():
+        return "В логине только латинские буквы, цифры и знак подчёркивания."
+    return ""
+
+
+def check_email_text(email):
+    if " " in email or email.count("@") != 1:
+        return "Почта должна быть вида имя@сайт.ру."
+    name, site = email.split("@")
+    if name == "" or "." not in site or site.startswith(".") or site.endswith("."):
+        return "Почта должна быть вида имя@сайт.ру."
+    return ""
+
+
+def check_password_text(password):
+    if len(password) < 6:
+        return "Пароль не короче 6 знаков."
+    has_digit = False
+    has_letter = False
+    for ch in password:
+        if ch.isdigit():
+            has_digit = True
+        if ch.isalpha():
+            has_letter = True
+    if not has_digit or not has_letter:
+        return "В пароле нужны и буквы, и цифры."
+    return ""
+
+
+def register(conn, login, name, email, password, password2):
+    login = login.strip().lower()
+    name = name.strip()
+    email = email.strip()
+    if login == "" or name == "" or email == "" or password == "":
+        return None, "Заполните все поля."
+    problem = check_login_text(login)
+    if problem != "":
+        return None, problem
+    if len(name) < 2:
+        return None, "Имя не короче двух знаков."
+    problem = check_email_text(email)
+    if problem != "":
+        return None, problem
+    problem = check_password_text(password)
+    if problem != "":
+        return None, problem
+    if password != password2:
+        return None, "Пароли не совпадают."
+    if db.find_user(conn, login) is not None:
+        return None, "Такой логин уже занят."
+    if db.find_email(conn, email) is not None:
+        return None, "Эта почта уже зарегистрирована."
+    salt = new_salt()
+    user_id = db.add_user(conn, login, name, email, salt, hash_password(password, salt), EXPERT)
+    return db.get_user(conn, user_id), ""
+
+
+def login_user(conn, login, password):
+    login = login.strip().lower()
+    if login == "" or password == "":
+        return None, "Введите логин и пароль."
+    row = db.find_user(conn, login)
+    if row is None:
+        return None, "Неверный логин или пароль."
+    if hash_password(password, row["salt"]) != row["hash"]:
+        return None, "Неверный логин или пароль."
+    return row, ""
+
+
+def change_password(conn, user_id, old, new, new2):
+    row = db.get_user(conn, user_id)
+    if hash_password(old, row["salt"]) != row["hash"]:
+        return "Старый пароль неверный."
+    problem = check_password_text(new)
+    if problem != "":
+        return problem
+    if new != new2:
+        return "Новые пароли не совпадают."
+    salt = new_salt()
+    db.update_password(conn, user_id, salt, hash_password(new, salt))
+    return ""
+
+
+def save_profile(conn, user_id, name, email):
+    name = name.strip()
+    email = email.strip()
+    if len(name) < 2:
+        return "Имя не короче двух знаков."
+    problem = check_email_text(email)
+    if problem != "":
+        return problem
+    other = db.find_email(conn, email)
+    if other is not None and other["id"] != user_id:
+        return "Эта почта уже занята другим пользователем."
+    db.update_profile(conn, user_id, name, email)
+    return ""
+
+
+def change_role(conn, admin, user_id, role):
+    if not can(admin["role"], "пользователи"):
+        return "Менять роли может только администратор."
+    if role not in ROLES:
+        return "Такой роли нет."
+    target = db.get_user(conn, user_id)
+    if target is None:
+        return "Пользователь не найден."
+    if target["role"] == ADMIN and role != ADMIN and db.count_role(conn, ADMIN) <= 1:
+        return "Нельзя убрать последнего администратора."
+    db.set_role(conn, user_id, role)
+    return ""
+
+
+def seed_users(conn):
+    if db.count_users(conn) > 0:
+        return
+    for login, name, email, password, role in DEMO_ACCOUNTS:
+        salt = new_salt()
+        db.add_user(conn, login, name, email, salt, hash_password(password, salt), role)

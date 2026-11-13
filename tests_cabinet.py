@@ -1,0 +1,216 @@
+import os
+import sys
+import tempfile
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import db
+import cabinet_app as c
+
+passed = 0
+failed = 0
+
+
+def check(name, got, expected):
+    global passed, failed
+    if got == expected:
+        passed += 1
+        print("ОК      " + name + ": " + str(got))
+    else:
+        failed += 1
+        print("ОШИБКА  " + name + ": получили " + str(got) + ", ждали " + str(expected))
+
+
+def login(name, password):
+    c.login_field.setText(name)
+    c.password_field.setText(password)
+    c.on_login()
+    c.app.processEvents()
+
+
+def nav_titles():
+    titles = []
+    for row in range(c.nav.count()):
+        titles.append(c.nav.item(row).text())
+    return titles
+
+
+def shown(widget):
+    return widget.isVisibleTo(c.window)
+
+
+folder = tempfile.mkdtemp(prefix="cab_")
+window = c.start(os.path.join(folder, "test.db"))
+window.show()
+c.ask = lambda title, text: True
+
+print("Вход и регистрация")
+check("при запуске видно окно входа", c.outer.currentIndex(), 0)
+login("", "")
+check("пустой вход", c.login_error.text(), "Введите логин и пароль.")
+login("expert1", "wrong111")
+check("неверный пароль", c.login_error.text(), "Неверный логин или пароль.")
+check("после ошибки остались во входе", c.outer.currentIndex(), 0)
+c.go_register()
+c.reg_login.setText("newuser")
+c.reg_name.setText("Новый эксперт")
+c.reg_email.setText("new@mail.ru")
+c.reg_pass.setText("pass123")
+c.reg_pass2.setText("pass124")
+c.on_register()
+check("регистрация: пароли не совпали", c.reg_error.text(), "Пароли не совпадают.")
+c.reg_pass2.setText("pass123")
+c.on_register()
+check("регистрация прошла, снова окно входа", c.outer.currentIndex(), 0)
+check("сообщение об успехе", c.login_info.text(), "Аккаунт создан. Введите пароль и войдите.")
+check("логин подставился", c.login_field.text(), "newuser")
+
+print()
+print("Эксперт")
+login("newuser", "pass123")
+check("вошли в кабинет", c.outer.currentIndex(), 2)
+check("у нового пользователя роль эксперт", c.user["role"], "эксперт")
+check("разделы эксперта", nav_titles(), ["Мой кабинет", "Оценки экспертов", "Критерии и веса", "Результаты"])
+check("имя в меню слева", c.side_name.text(), "Новый эксперт")
+c.go_page("оценки")
+check("форма оценок показана", shown(c.score_cards[0]), True)
+check("таблица хода оценки скрыта", shown(c.score_cards[1]), False)
+check("ячеек для оценок 5 объектов × 4 критерия", len(c.score_boxes), 20)
+c.score_boxes[(1, 1)].setCurrentIndex(7)
+c.on_save_scores()
+check("оценка сохранена в базе", db.scores_of_expert(c.conn, c.user["id"]), {(1, 1): 7})
+check("сообщение о сохранении", c.score_msg.text(), "Сохранено оценок: 1 из 20.")
+c.score_boxes[(1, 1)].setCurrentIndex(0)
+c.on_save_scores()
+check("«не задано» стирает оценку", db.scores_of_expert(c.conn, c.user["id"]), {})
+c.go_page("результаты")
+check("эксперт не видит кнопку «Рассчитать»", shown(c.res_calc_button), False)
+check("до расчёта кнопка CSV недоступна", c.res_csv_button.isEnabled(), False)
+c.go_page("кабинет")
+c.cab_name.setText("Н")
+c.on_save_profile()
+check("профиль: короткое имя", c.cab_msg.text(), "Имя не короче двух знаков.")
+c.cab_name.setText("Эксперт Новый")
+c.cab_email.setText("new2@mail.ru")
+c.on_save_profile()
+check("профиль сохранён", c.cab_msg.text(), "Профиль сохранён.")
+check("новое имя в меню слева", c.side_name.text(), "Эксперт Новый")
+c.pw_old.setText("wrong111")
+c.pw_new.setText("fresh456")
+c.pw_new2.setText("fresh456")
+c.on_change_password()
+check("пароль: старый неверный", c.pw_msg.text(), "Старый пароль неверный.")
+c.pw_old.setText("pass123")
+c.on_change_password()
+check("пароль изменён", c.pw_msg.text(), "Пароль изменён.")
+c.on_logout()
+check("после выхода окно входа", c.outer.currentIndex(), 0)
+login("newuser", "pass123")
+check("старый пароль больше не работает", c.outer.currentIndex(), 0)
+login("newuser", "fresh456")
+check("новый пароль работает", c.outer.currentIndex(), 2)
+c.on_logout()
+
+print()
+print("Диспетчер без оценок")
+login("dispatcher", "disp123")
+check("разделы диспетчера", nav_titles(), ["Мой кабинет", "Оценки экспертов", "Критерии и веса", "Результаты", "История"])
+c.go_page("оценки")
+check("диспетчер видит ход оценки, а не форму", (shown(c.score_cards[0]), shown(c.score_cards[1])), (False, True))
+check("в ходе оценки четыре эксперта", c.progress_table.rowCount(), 4)
+c.go_page("результаты")
+check("диспетчер видит кнопку «Рассчитать»", shown(c.res_calc_button), True)
+c.on_calculate()
+check("без оценок расчёт не идёт", c.res_msg.text().startswith("Нужно не меньше 3 экспертов"), True)
+c.on_logout()
+
+print()
+print("Администратор")
+login("admin", "admin123")
+check("разделы администратора", len(nav_titles()), 6)
+check("есть раздел «Пользователи»", "Пользователи" in nav_titles(), True)
+c.go_page("пользователи")
+check("в таблице шесть пользователей", c.users_table.rowCount(), 6)
+c.on_fill_demo()
+check("учебные оценки записаны", c.tools_msg.text().startswith("Записано учебных оценок: 60"), True)
+c.go_page("оценки")
+check("администратор видит ход оценки", shown(c.score_cards[1]), True)
+check("первые три эксперта готовы", c.progress_table.rowCount(), 4)
+c.go_page("пользователи")
+for user_id, old_role, box in c.role_boxes:
+    if old_role == "администратор":
+        box.setCurrentText("эксперт")
+c.on_save_roles()
+check("последнего администратора не убрать", c.users_msg.text(), "Нельзя убрать последнего администратора.")
+for user_id, old_role, box in c.role_boxes:
+    if old_role == "эксперт" and db.get_user(c.conn, user_id)["login"] == "newuser":
+        box.setCurrentText("диспетчер")
+c.on_save_roles()
+check("роль новому пользователю назначена", db.find_user(c.conn, "newuser")["role"], "диспетчер")
+check("сообщение о ролях", c.users_msg.text(), "Роли сохранены, изменено: 1.")
+c.on_logout()
+
+print()
+print("Расчёт и результаты")
+login("dispatcher", "disp123")
+c.go_page("результаты")
+c.on_calculate()
+check("расчёт выполнен", c.res_msg.text(), "Расчёт выполнен и записан в историю.")
+check("в таблице пять объектов", c.res_table.rowCount(), 5)
+check("первый в очереди работ", c.res_table.item(0, 1).text(), "ЖК Зелёный двор")
+check("его балл", c.res_table.item(0, 2).text(), "6,13 из 10")
+check("предупреждение о демо-оценках видно", shown(c.res_note), True)
+check("кнопка CSV доступна", c.res_csv_button.isEnabled(), True)
+check("в объяснении есть правило R2", "R2." in c.res_text.toPlainText(), True)
+c.res_table.selectRow(4)
+c.show_explanation(4)
+check("объяснение для БЦ Восток", "БЦ Восток" in c.res_text.toPlainText(), True)
+csv_path = os.path.join(folder, "результаты.csv")
+c.QFileDialog.getSaveFileName = lambda *args: (csv_path, "")
+c.on_save_csv()
+lines = open(csv_path, encoding="utf-8-sig").read().splitlines()
+check("в CSV шапка и пять строк", len(lines), 6)
+check("шапка CSV", lines[0], "Очередь работ;Объект;Балл экспертов;Место по баллу;Рекомендация")
+check("первая строка CSV", lines[1].startswith("1;ЖК Зелёный двор;6,13;1;На этой неделе"), True)
+c.on_logout()
+
+print()
+print("Веса, повторный расчёт и история")
+login("admin", "admin123")
+c.go_page("критерии")
+check("четыре критерия с полями веса", len(c.weight_boxes), 4)
+c.weight_boxes[0][1].setText("abc")
+c.on_save_weights()
+check("вес не число", c.crit_msg.text(), "Вес это положительное число, например 35.")
+for i in range(4):
+    c.weight_boxes[i][1].setText(["5", "5", "5", "85"][i])
+c.on_save_weights()
+check("веса приведены к единице", round(sum(x["weight"] for x in db.list_criteria(c.conn)), 4), 1)
+check("простота ремонта получила 85 %", round(db.list_criteria(c.conn)[3]["weight"], 2), 0.85)
+c.on_logout()
+login("dispatcher", "disp123")
+c.go_page("результаты")
+c.on_calculate()
+best = ""
+best_score = ""
+for r in range(c.res_table.rowCount()):
+    if c.res_table.item(r, 5).text() == "1":
+        best = c.res_table.item(r, 1).text()
+        best_score = c.res_table.item(r, 2).text()
+check("после смены весов лучший по баллу БЦ Восток", best, "БЦ Восток")
+check("его новый балл", best_score, "7,25 из 10")
+check("но очередь работ прежняя: правило R2 выше балла", c.res_table.item(0, 1).text(), "ЖК Зелёный двор")
+c.go_page("история")
+check("в истории два расчёта", c.hist_table.rowCount(), 2)
+check("новый расчёт сверху", c.hist_table.item(0, 0).text(), "2")
+c.hist_table.selectRow(1)
+c.on_history_open()
+c.app.processEvents()
+check("открыли старый расчёт", c.current_view["calc"]["id"], 1)
+check("страница результатов показывает его", c.res_table.item(0, 1).text(), "ЖК Зелёный двор")
+c.on_logout()
+check("после выхода показ расчёта сброшен", c.current_view, None)
+
+print()
+print("Итого: верно " + str(passed) + ", ошибок " + str(failed))

@@ -505,6 +505,12 @@ def open_emulator(event=None):
     channel.open_program("emulator_app.py")
 
 
+def open_cabinet(event=None):
+    storage.save(objects, tickets, day)
+    if not channel.open_cabinet():
+        ui.message(root, "Кабинет", "Для кабинета нужна библиотека PySide6. Установите её командой: pip install PySide6")
+
+
 def show_about():
     text = ("Учебный проект. Индекс = 0.5 × датчики + 0.3 × жители + 0.2 × обращения. "
             "Приоритет = 0.5 × опасность + 0.3 × масштаб + 0.2 × дни ожидания (не больше 5). "
@@ -665,7 +671,8 @@ def delete_object(obj_id):
 def open_file_menu(anchor):
     ui.popup_menu(root, anchor, [
         ("Новый объект", "Ctrl+N", add_dialog), ("Новый день", "Ctrl+D", next_day), None,
-        ("Открыть эмулятор", "Ctrl+E", open_emulator), None, ("Выход", "Alt+F4", quit_app)])
+        ("Открыть эмулятор", "Ctrl+E", open_emulator), ("Кабинет и экспертная оценка", "Ctrl+K", open_cabinet), None,
+        ("Выход", "Alt+F4", quit_app)])
 
 
 def open_objects_menu(anchor):
@@ -912,6 +919,7 @@ toast = ui.make_toast(content, open_queue)
 root.bind("<Control-n>", add_dialog)
 root.bind("<Control-d>", next_day)
 root.bind("<Control-e>", open_emulator)
+root.bind("<Control-k>", open_cabinet)
 
 channel.clear(channel.INBOX)
 channel.restart_commands()
