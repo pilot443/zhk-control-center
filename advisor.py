@@ -7,6 +7,7 @@ import db
 import auth
 import experts
 import rules
+import ai
 
 MIN_EXPERTS = 3
 
@@ -199,6 +200,11 @@ def calculate(conn, author_id, objects=None, tickets=None):
         facts["urgency"] = averages[ia][i_urgency]
         facts["repair"] = averages[ia][i_repair]
         facts["close"] = []
+        facts["forecast_level"] = 0
+        facts["forecast_kind"] = ""
+        found = people.find_by_id(objects, alts[ia]["id"])
+        if found is not None:
+            facts["forecast_level"], facts["forecast_kind"] = ai.object_risk(found)
         for ib in range(len(alts)):
             if ib != ia and abs(round(totals[ia], 6) - round(totals[ib], 6)) < 0.3:
                 facts["close"].append((alts[ib]["name"], averages[ib][i_safety]))

@@ -1,7 +1,8 @@
 import os
 import sys
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFontDatabase
+from PySide6.QtGui import QFontDatabase, QFont, QPen, QColor, QPainter, QBrush
+from PySide6.QtCharts import QChart, QChartView, QLineSeries, QValueAxis
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit,
                                QPushButton, QStackedWidget, QListWidget, QListWidgetItem, QTableWidget,
                                QTableWidgetItem, QHeaderView, QAbstractItemView,
@@ -11,6 +12,8 @@ import db
 import advisor
 import experts
 import checks
+import data
+import ai
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -72,7 +75,7 @@ QProgressBar#bar::chunk { background: %(ACCENT)s; border-radius: 6px; }
 """
 
 NAMES = {"кабинет": "Мой кабинет", "оценки": "Оценки экспертов", "критерии": "Критерии и веса",
-         "результаты": "Результаты", "история": "История", "пользователи": "Пользователи"}
+         "результаты": "Результаты", "прогноз": "Прогноз датчиков", "история": "История", "пользователи": "Пользователи"}
 
 app = None
 window = None
@@ -86,6 +89,8 @@ holders = {}
 fillers = {}
 current_view = None
 score_boxes = {}
+forecast_objects = []
+fc_items = []
 weight_boxes = []
 role_boxes = []
 
@@ -405,6 +410,7 @@ def build_shell():
     pages["оценки"] = build_scores()
     pages["критерии"] = build_criteria()
     pages["результаты"] = build_results()
+    pages["прогноз"] = build_forecast()
     pages["история"] = build_history()
     pages["пользователи"] = build_users()
     for key in pages:
@@ -414,6 +420,7 @@ def build_shell():
     fillers["оценки"] = fill_scores
     fillers["критерии"] = fill_criteria
     fillers["результаты"] = fill_results
+    fillers["прогноз"] = fill_forecast
     fillers["история"] = fill_history
     fillers["пользователи"] = fill_users
     return shell
@@ -844,6 +851,221 @@ def on_save_csv():
     set_message(res_msg, "Результаты сохранены в файл " + path, True)
 
 
+def build_forecast():
+    global fc_object_box, fc_source_box, fc_msg, fc_table, fc_chart, fc_chart_view, fc_text
+    page, lay, head = make_page("Прогноз датчиков", "Простая модель ИИ ищет тренд в последних показаниях датчика и предупреждает, что показание выйдет за норму, раньше чем это случится.")
+    controls, cl = make_card()
+    row = QHBoxLayout()
+    row.setSpacing(16)
+    fc_object_box = QComboBox()
+    fc_object_box.setMinimumWidth(260)
+    fc_source_box = QComboBox()
+    fc_source_box.addItems(["Показания центра", "Учебные показания (демо)"])
+    fc_source_box.setMinimumWidth(260)
+    row.addWidget(with_caption("Объект", fc_object_box))
+    row.addWidget(with_caption("Откуда показания", fc_source_box))
+    run = make_button("Построить прогноз", "primary", on_forecast)
+    row.addWidget(run, 0, Qt.AlignmentFlag.AlignBottom)
+    row.addStretch()
+    cl.addLayout(row)
+    fc_msg = make_label("", "msg")
+    cl.addWidget(fc_msg)
+    lay.addWidget(controls)
+    table_card, tl = make_card()
+    fc_table = make_table(["Датчик", "Сейчас", "За показание", "До границы нормы", "До границы аварии", "Риск", "Надёжность"], [130, 90, 110, 140, 150, 110, 0])
+    fc_table.currentCellChanged.connect(on_forecast_row)
+    tl.addWidget(fc_table)
+    lay.addWidget(table_card)
+    detail, dl = make_card()
+    dl.addWidget(make_label("Почему так", "cardtitle"))
+    fc_chart = QChart()
+    fc_chart.setBackgroundRoundness(0)
+    fc_chart.legend().setAlignment(Qt.AlignmentFlag.AlignBottom)
+    fc_chart_view = QChartView(fc_chart)
+    fc_chart_view.setRenderHint(QPainter.RenderHint.Antialiasing)
+    fc_chart_view.setFrameShape(QFrame.Shape.NoFrame)
+    fc_chart_view.setBackgroundBrush(QBrush(QColor(COLORS["SURFACE"])))
+    fc_chart.setBackgroundBrush(QBrush(QColor(COLORS["SURFACE"])))
+    fc_chart.setBackgroundPen(QPen(QColor(COLORS["SURFACE"])))
+    fc_chart_view.setMinimumHeight(300)
+    dl.addWidget(fc_chart_view)
+    fc_text = make_label("", "")
+    dl.addWidget(fc_text)
+    dl.addWidget(make_label("Как это работает и чего модель не умеет. " + ai.LIMITS_TEXT, "muted"))
+    lay.addWidget(detail)
+    lay.addStretch()
+    return page
+
+
+def fill_forecast():
+    global forecast_objects
+    objects, tickets = advisor.read_center()
+    forecast_objects = objects
+    keep = fc_object_box.currentIndex()
+    fc_object_box.blockSignals(True)
+    fc_object_box.clear()
+    for obj in objects:
+        fc_object_box.addItem(obj["name"])
+    if keep >= 0 and keep < len(objects):
+        fc_object_box.setCurrentIndex(keep)
+    fc_object_box.blockSignals(False)
+    on_forecast()
+
+
+def steps_cell(item, steps):
+    if not item["ok"] or item["r2"] is None or steps is None:
+        return "нет"
+    if steps == 0:
+        return "уже вышло"
+    if steps > 99:
+        return "очень нескоро"
+    return "через " + str(int(steps) + 1) + " показ."
+
+
+def on_forecast():
+    global fc_items
+    fc_items = []
+    index = fc_object_box.currentIndex()
+    if index < 0 or index >= len(forecast_objects):
+        return
+    obj = forecast_objects[index]
+    if fc_source_box.currentIndex() == 1:
+        obj = ai.demo_object(obj)
+    fc_items = ai.forecast_object(obj)
+    fc_table.blockSignals(True)
+    fc_table.setRowCount(0)
+    fit_table(fc_table, len(fc_items))
+    best = 0
+    best_level = -1
+    ready = 0
+    for r in range(len(fc_items)):
+        item = fc_items[r]
+        unit = data.UNITS[item["kind"]]
+        put_text(fc_table, r, 0, item["kind"])
+        if item["ok"]:
+            ready += 1
+            put_text(fc_table, r, 1, str(round(item["current"], 1)) + unit)
+            sign = ""
+            if item["slope"] >= 0.005:
+                sign = "+"
+            elif item["slope"] <= -0.005:
+                sign = "-"
+            put_text(fc_table, r, 2, sign + ai.num(abs(item["slope"]), 2) + unit)
+        else:
+            put_text(fc_table, r, 1, "нет")
+            put_text(fc_table, r, 2, "нет")
+        put_text(fc_table, r, 3, steps_cell(item, item["to_warning"]))
+        put_text(fc_table, r, 4, steps_cell(item, item["to_alarm"]))
+        chip_level = {3: "4", 2: "3", 1: "0", 0: "0"}[item["level"]]
+        put_chip(fc_table, r, 5, item["risk"], chip_level)
+        if item["trust"] != "":
+            put_text(fc_table, r, 6, item["trust"])
+        else:
+            put_text(fc_table, r, 6, "нет")
+        if item["level"] > best_level:
+            best_level = item["level"]
+            best = r
+    fc_table.blockSignals(False)
+    if ready == 0:
+        set_message(fc_msg, "По этому объекту пока мало показаний (нужно не меньше " + str(ai.MIN_POINTS) + "). Запустите эмулятор в автоматическом режиме или выберите «Учебные показания».")
+    else:
+        set_message(fc_msg, "")
+    if len(fc_items) > 0:
+        fc_table.selectRow(best)
+        show_forecast(best)
+
+
+def on_forecast_row(row, col, prev_row, prev_col):
+    if row >= 0:
+        show_forecast(row)
+
+
+def show_forecast(row):
+    if row < 0 or row >= len(fc_items):
+        return
+    item = fc_items[row]
+    text = "<b>" + item["kind"].capitalize() + ".</b> " + item["text"]
+    if item["advice"] != "":
+        text = text + "<br><b>Что делать:</b> " + item["advice"]
+    fc_text.setText(text)
+    draw_forecast_chart(item)
+
+
+def draw_forecast_chart(item):
+    fc_chart.removeAllSeries()
+    for axis in fc_chart.axes():
+        fc_chart.removeAxis(axis)
+    values = item["values"]
+    n = len(values)
+    if n == 0:
+        return
+    series_list = []
+    history = QLineSeries()
+    history.setName("Показания")
+    pen = QPen(QColor(COLORS["TEXT"]))
+    pen.setWidth(3)
+    history.setPen(pen)
+    for i in range(n):
+        history.append(i + 1, values[i])
+    series_list.append(history)
+    last_x = n + ai.HORIZON
+    low = min(values)
+    high = max(values)
+    has_trend = item["ok"] and item["r2"] is not None
+    if has_trend:
+        trend = QLineSeries()
+        trend.setName("Тренд и прогноз на " + str(ai.HORIZON) + " показаний")
+        pen = QPen(QColor(COLORS["ACCENT"]))
+        pen.setWidth(2)
+        pen.setStyle(Qt.PenStyle.DashLine)
+        trend.setPen(pen)
+        for x in range(1, last_x + 1):
+            trend.append(x, item["intercept"] + item["slope"] * (x - 1))
+        series_list.append(trend)
+        end_value = item["intercept"] + item["slope"] * (last_x - 1)
+        low = min(low, end_value)
+        high = max(high, end_value)
+    span = high - low
+    if span == 0:
+        span = 1
+    limits = []
+    if has_trend and item["r2"] >= ai.R2_WEAK:
+        limits = [(item["warning_limit"], "Граница нормы", COLORS["WARN_TEXT"], Qt.PenStyle.DashLine),
+                  (item["alarm_limit"], "Граница аварии", COLORS["ACCENT"], Qt.PenStyle.SolidLine)]
+    shown = []
+    for value, name, color, style in limits:
+        if value is not None and value >= low - span and value <= high + span:
+            shown.append((value, name, color, style))
+    for value, name, color, style in shown:
+        low = min(low, value)
+        high = max(high, value)
+        line = QLineSeries()
+        line.setName(name)
+        pen = QPen(QColor(color))
+        pen.setWidth(2)
+        pen.setStyle(style)
+        line.setPen(pen)
+        line.append(1, value)
+        line.append(last_x, value)
+        series_list.append(line)
+    pad = (high - low) * 0.08
+    if pad == 0:
+        pad = 1
+    axis_x = QValueAxis()
+    axis_x.setRange(1, last_x)
+    axis_x.setLabelFormat("%d")
+    axis_x.setTitleText("Номер показания (справа прогноз)")
+    axis_y = QValueAxis()
+    axis_y.setRange(low - pad, high + pad)
+    axis_y.setLabelFormat("%.1f")
+    fc_chart.addAxis(axis_x, Qt.AlignmentFlag.AlignBottom)
+    fc_chart.addAxis(axis_y, Qt.AlignmentFlag.AlignLeft)
+    for series in series_list:
+        fc_chart.addSeries(series)
+        series.attachAxis(axis_x)
+        series.attachAxis(axis_y)
+
+
 def build_history():
     global hist_table, hist_msg
     page, lay, head = make_page("История расчётов", "Все прошлые расчёты. Выберите строку и откройте результаты.")
@@ -999,6 +1221,9 @@ def start(db_path=None):
     if app is None:
         app = QApplication(sys.argv)
     load_fonts()
+    base_font = QFont("Onest")
+    base_font.setPixelSize(13)
+    app.setFont(base_font)
     app.setStyleSheet(STYLE % COLORS)
     conn = advisor.open_database(db_path)
     window = QWidget()

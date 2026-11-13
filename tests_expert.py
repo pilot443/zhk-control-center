@@ -86,13 +86,13 @@ check("права: диспетчер не оценивает", auth.can("дис
 check("права: эксперт не считает", auth.can("эксперт", "считать"), False)
 check("права: диспетчер считает", auth.can("диспетчер", "считать"), True)
 check("права: только админ правит веса", auth.can("диспетчер", "веса"), False)
-check("страниц у эксперта", len(auth.PAGES["эксперт"]), 4)
-check("страниц у администратора", len(auth.PAGES["администратор"]), 6)
+check("страниц у эксперта", len(auth.PAGES["эксперт"]), 5)
+check("страниц у администратора", len(auth.PAGES["администратор"]), 7)
 
 print()
 print("Правила «ЕСЛИ-ТО»")
 base = {"name": "Дом", "score": 5.5, "rank": 2, "spread": 1, "safety": 5, "urgency": 5, "repair": 5,
-        "alarm": False, "index": 80, "state": "в порядке", "tickets": 0, "close": []}
+        "alarm": False, "index": 80, "state": "в порядке", "tickets": 0, "close": [], "forecast_level": 0, "forecast_kind": ""}
 
 
 def facts(**changes):
@@ -136,6 +136,12 @@ d = rules.apply_rules(facts(index=45, score=4.5))
 check("R8 центр и эксперты не совпали", "R8" in codes(d), True)
 d = rules.apply_rules(facts(close=[("Другой дом", 6)]))
 check("R9 почти равные баллы", "R9" in codes(d), True)
+d = rules.apply_rules(facts(forecast_level=3, forecast_kind="газ"))
+check("R10 прогноз ИИ: высокий риск", "R10" in codes(d), True)
+check("R10 даёт уровень «На этой неделе»", d["level"], 3)
+check("R10 называет датчик", "«газ»" in d["text"], True)
+d = rules.apply_rules(facts(forecast_level=2, forecast_kind="газ"))
+check("R10 при среднем риске не срабатывает", "R10" in codes(d), False)
 d = rules.apply_rules(facts(spread=4, score=4.5))
 check("замечание не меняет уровень", d["level"], 1)
 
@@ -229,6 +235,20 @@ for item in view["items"]:
     if item["result"]["alt_name"] == "ЖК Солнечный":
         sunny = item
 check("много обращений: сработало R5", "R5" in [r["code"] for r in sunny["fired"]], True)
+
+print()
+print("Прогноз ИИ влияет на очередь")
+trend_objects = data.start_objects()
+trend_objects[3]["history"]["газ"] = [2, 4, 6, 8, 10, 12, 14, 16]
+calc_id, error = advisor.calculate(conn, dispatcher["id"], trend_objects, tickets)
+view = advisor.result_view(conn, calc_id)
+vostok = view["items"][1]
+check("БЦ Восток поднялся на второе место очереди", vostok["result"]["alt_name"], "БЦ Восток")
+check("его уровень «На этой неделе»", vostok["result"]["level"], 3)
+check("сработали R4 и R10", [r["code"] for r in vostok["fired"]], ["R4", "R10"])
+check("по баллу экспертов он по-прежнему последний", vostok["result"]["rank"], 5)
+check("в тексте названа причина", "прогнозу ИИ" in vostok["result"]["recommendation"], True)
+check("без истории R10 не срабатывает", "R10" in [r["code"] for r in advisor.result_view(conn, advisor.calculate(conn, dispatcher["id"], data.start_objects(), tickets)[0])["items"][1]["fired"]], False)
 
 print()
 print("Объекты центра и очистка")

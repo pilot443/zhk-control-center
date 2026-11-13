@@ -1,3 +1,5 @@
+import ai
+
 LEVELS = {4: "Срочно", 3: "На этой неделе", 2: "В плане месяца", 1: "По плану"}
 
 SCORE_PLAN = 5
@@ -67,6 +69,13 @@ def rule_close(f):
     return ""
 
 
+def rule_forecast(f):
+    if f["forecast_level"] >= 3:
+        return ("по прогнозу ИИ датчик «" + f["forecast_kind"] + "» выйдет за границу аварии в ближайшие " +
+                str(ai.HORIZON) + " показаний, проверить его и предупредить службу заранее")
+    return ""
+
+
 RULES = [
     {"code": "R1", "level": 4, "if": "на объекте есть авария датчика", "func": rule_alarm},
     {"code": "R2", "level": 3, "if": "балл экспертов не ниже " + str(SCORE_WEEK) + " И срочность не ниже " + str(URGENCY_HIGH), "func": rule_week},
@@ -77,6 +86,7 @@ RULES = [
     {"code": "R7", "level": 0, "if": "эксперты расходятся больше чем на " + str(SPREAD_MAX) + " балла по любому критерию", "func": rule_spread},
     {"code": "R8", "level": 0, "if": "индекс центра ниже " + str(INDEX_BAD) + " И балл экспертов ниже " + str(SCORE_PLAN), "func": rule_index},
     {"code": "R9", "level": 0, "if": "баллы двух объектов отличаются меньше чем на 0,3", "func": rule_close},
+    {"code": "R10", "level": 3, "if": "прогноз ИИ: датчик выйдет за границу аварии в ближайшие " + str(ai.HORIZON) + " показаний", "func": rule_forecast},
 ]
 
 FALLBACK = {"code": "R0", "level": 1, "if": "ни одно правило не назначило действие", "then": "серьёзных причин для срочных работ нет, наблюдать"}
