@@ -17,7 +17,7 @@ channel.COMMANDS = os.path.join(channel.FOLDER, "команды.txt")
 channel.CENTER_PULSE = os.path.join(channel.FOLDER, "пульс-центр.txt")
 channel.EMULATOR_PULSE = os.path.join(channel.FOLDER, "пульс-эмулятор.txt")
 storage.FOLDER = os.path.join(folder, "данные")
-storage.FILE = os.path.join(storage.FOLDER, "состояние.json")
+storage.FILE = os.path.join(storage.FOLDER, "кабинет.db")
 
 import center_app as ce
 import emulator_app as em
@@ -62,20 +62,32 @@ em.show_message = talk
 ce.ask = lambda title, text, yes="Да": True
 
 print("Запуск центра и эмулятора")
-center_window = ce.start()
+import db, auth
+access = db.connect(":memory:")
+auth.seed_users(access)
+actor = db.find_user(access,"dispatcher")["id"]
+center_window = ce.start(access,actor)
 center_window.show()
 check("центр открылся", center_window is not None, True)
 check("файл пульса центра создан", os.path.exists(channel.CENTER_PULSE), True)
 check("в меню Файл, Объекты, Справка", [a.text() for a in center_window.menuBar().actions()], ["Файл", "Объекты", "Справка"])
 file_actions = [a.text() for a in center_window.menuBar().actions()[0].menu().actions()]
 check("в меню Файл есть кабинет", "Кабинет и экспертная оценка" in file_actions, True)
-check("семь разделов слева", ce.nav.count(), 7)
+check("восемь разделов слева", ce.nav.count(), 8)
 check("пять объектов на панели", ce.panel_table.rowCount(), 5)
+check("состояние сети проверено перед показом", ce.info_check.text().startswith("Проверено:"), True)
+selected = ce.objects[0]
+reading = selected["sensors"]["газ"]
+selected["sensors"]["газ"] = float("inf")
+ce.fill_card()
+check("непроверенное состояние не отображается", ce.info_check.text().startswith("Ошибка проверки"), True)
+selected["sensors"]["газ"] = reading
+ce.fill_card()
 check("аварий нет", ce.kpi_alarm[1].text(), "0")
 check("в очереди два обращения", ce.kpi_queue[1].text(), "2")
 check("у поддержки одно новое", ce.kpi_support[1].text(), "1")
 check("у раздела «Поддержка» метка с числом", ce.nav.item(1).text(), "Поддержка   1")
-check("центр второй раз не запускается", ce.start(), None)
+check("центр второй раз не запускается", ce.start(access,actor), None)
 check("предупреждение об этом показано", messages[-1], "Центр управления")
 
 emulator_window = em.start()
@@ -284,10 +296,13 @@ check("рейтинг: пять строк", ce.rating_table.rowCount(), 5)
 check("текущая страница", ce.current_page, "Рейтинг")
 ce.reset_all()
 check("сброс вернул день 1", ce.day, 1)
-check("после сброса файл удалён и записан заново", storage.load()["day"], 1)
+check("после сброса записано начальное состояние", storage.load()["day"], 1)
 pump()
 pump()
 check("эмулятор снова получил пять объектов", em.sensor_box.count(), 5)
 
 print()
 print("Итого: верно " + str(passed) + ", ошибок " + str(failed))
+
+if failed:
+    raise SystemExit(1)

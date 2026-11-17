@@ -1,3 +1,4 @@
+import math
 import random
 from data import NORMS, UNITS, PHYSICAL, STUCK_COUNT
 
@@ -38,6 +39,25 @@ def status_of(obj, kind):
     if status == "норма" and is_stuck(obj, kind):
         return "неисправен"
     return status
+
+
+def matches_status(obj, kind, status):
+    value = obj["sensors"][kind]
+    if not isinstance(value, (int, float)) or not math.isfinite(value):
+        return False
+    low, high = PHYSICAL[kind]
+    if not low <= value <= high:
+        return status == "неисправен"
+    a, b, c, d = NORMS[kind]
+    if a == b:
+        return status == {0: "норма", 1: "авария"}.get(value, "неисправен")
+    if a <= value <= b:
+        history = obj.get("history", {}).get(kind, [])
+        stuck = len(history) >= STUCK_COUNT and history.count(history[0]) == len(history)
+        return status == ("неисправен" if stuck else "норма")
+    if c < value < d:
+        return status == "внимание"
+    return status == "авария"
 
 
 def remember(obj, kind, value):

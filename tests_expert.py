@@ -149,7 +149,7 @@ print()
 print("Расчёт от оценок до рекомендации")
 objects = data.start_objects()
 tickets = data.start_tickets()
-conn = advisor.open_database(":memory:", objects)
+conn = advisor.open_database(":memory:", objects, demo=True)
 check("критериев", len(db.list_criteria(conn)), 4)
 check("объектов для сравнения", len(db.list_alternatives(conn)), 5)
 check("сумма весов", round(sum(c["weight"] for c in db.list_criteria(conn)), 4), 1)
@@ -162,7 +162,7 @@ dispatcher = db.find_user(conn, "dispatcher")
 calc_id, error = advisor.calculate(conn, dispatcher["id"], objects, tickets)
 check("без оценок расчёта нет", calc_id, 0)
 check("сообщение без оценок", error.startswith("Нужно не меньше 3 экспертов"), True)
-count, error = advisor.fill_demo(conn)
+count, error = advisor.fill_demo(conn,db.find_user(conn,"admin")["id"])
 check("демо-оценок записано 3 эксперта × 5 объектов × 4 критерия", count, 60)
 progress = advisor.progress(conn)
 check("все эксперты готовы", progress[0]["status"] + progress[1]["status"] + progress[2]["status"], "готовготовготов")
@@ -240,6 +240,7 @@ print()
 print("Прогноз ИИ влияет на очередь")
 trend_objects = data.start_objects()
 trend_objects[3]["history"]["газ"] = [2, 4, 6, 8, 10, 12, 14, 16]
+trend_objects[3]["sensors"]["газ"] = 16
 calc_id, error = advisor.calculate(conn, dispatcher["id"], trend_objects, tickets)
 view = advisor.result_view(conn, calc_id)
 vostok = view["items"][1]
@@ -261,3 +262,6 @@ check("оценки очищены", db.count_scores(conn, experts_rows[0]["id"]
 
 print()
 print("Итого: верно " + str(passed) + ", ошибок " + str(failed))
+
+if failed:
+    raise SystemExit(1)

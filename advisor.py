@@ -1,3 +1,6 @@
+import math
+import json
+
 import data
 import storage
 import sensors
@@ -33,12 +36,15 @@ def read_center():
     return state["objects"], state["tickets"]
 
 
-def open_database(path=None, objects=None):
+def open_database(path=None, objects=None, demo=False):
     conn = db.connect(path)
     if len(db.list_criteria(conn)) == 0:
         for name, hint, weight in CRITERIA:
             db.add_criterion(conn, name, hint, weight)
-    auth.seed_users(conn)
+    if demo:
+        auth.seed_users(conn)
+    else:
+        auth.require_demo_password_change(conn)
     if objects is None:
         objects, tickets = read_center()
     db.sync_alternatives(conn, objects)
@@ -83,6 +89,8 @@ def progress(conn):
 
 
 def save_expert_scores(conn, expert_id, values):
+    if not auth.allowed(conn, expert_id, "оценивать"):
+        return 0
     saved = 0
     for key in values:
         value = values[key]
@@ -109,7 +117,9 @@ def demo_value(alt_id, alt_index, crit_index, expert_index):
     return value
 
 
-def fill_demo(conn):
+def fill_demo(conn, actor_id):
+    if not auth.allowed(conn,actor_id,"пользователи"):
+        return 0, "Учебные оценки может записать только администратор."
     alts = db.list_alternatives(conn)
     criteria = db.list_criteria(conn)
     users = []
@@ -130,6 +140,8 @@ def fill_demo(conn):
 
 
 def calculate(conn, author_id, objects=None, tickets=None):
+    if not auth.allowed(conn, author_id, "считать"):
+        return 0, "Расчёт доступен диспетчеру и администратору."
     if objects is None:
         objects, tickets = read_center()
     criteria = db.list_criteria(conn)
@@ -155,9 +167,9 @@ def calculate(conn, author_id, objects=None, tickets=None):
             text = text + " Не закончили: " + ", ".join(not_finished) + "."
         return 0, text
 
-    weights = []
-    for crit in criteria:
-        weights.append(crit["weight"])
+    weights = [crit["weight"] for crit in criteria]
+    if not valid_weights(weights):
+        return 0, "Веса критериев повреждены. Администратору нужно сохранить их заново."
     averages = []
     spreads = []
     totals = []
@@ -189,6 +201,7 @@ def calculate(conn, author_id, objects=None, tickets=None):
     i_urgency = criterion_index(criteria, URGENCY)
     i_repair = criterion_index(criteria, REPAIR)
     decisions = []
+    snapshots = {}
     order = []
     for ia in range(len(alts)):
         facts = center_facts(people.find_by_id(objects, alts[ia]["id"]), tickets)
@@ -208,6 +221,7 @@ def calculate(conn, author_id, objects=None, tickets=None):
         for ib in range(len(alts)):
             if ib != ia and abs(round(totals[ia], 6) - round(totals[ib], 6)) < 0.3:
                 facts["close"].append((alts[ib]["name"], averages[ib][i_safety]))
+        snapshots[str(alts[ia]["id"])] = facts
         decision = rules.apply_rules(facts)
         decisions.append(decision)
         order.append((-decision["level"], -totals[ia], ia))
@@ -228,6 +242,9 @@ def calculate(conn, author_id, objects=None, tickets=None):
         note = note + "не закончили оценки и не учтены: " + ", ".join(not_finished)
 
     calc_id = db.add_calculation(conn, author_id, len(ready), w, note)
+    conn.execute("UPDATE calculations SET verification_version=? WHERE id=?", (rules.VERSION,calc_id))
+    conn.execute("INSERT INTO calculation_inputs VALUES (?,?,?)",
+                 (calc_id, rules.VERSION, json.dumps(snapshots, ensure_ascii=False)))
     for ia in range(len(alts)):
         alt = alts[ia]
         db.add_result(conn, calc_id, alt["id"], alt["name"], totals[ia], ranks[ia], places[ia],
@@ -236,6 +253,10 @@ def calculate(conn, author_id, objects=None, tickets=None):
             db.add_part(conn, calc_id, alt["id"], criteria[ic]["name"], averages[ia][ic], weights[ic], spreads[ia][ic])
         for item in decisions[ia]["fired"]:
             db.add_fired(conn, calc_id, alt["id"], item["code"], item["if"], item["then"])
+    error = verify_result(result_view(conn, calc_id))
+    if error:
+        conn.rollback()
+        return 0, "Расчёт не прошёл проверку. " + error
     conn.commit()
     return calc_id, ""
 
@@ -248,4 +269,80 @@ def result_view(conn, calc_id):
     for row in db.results_of(conn, calc_id):
         items.append({"result": row, "parts": db.parts_of(conn, calc_id, row["alt_id"]),
                       "fired": db.fired_of(conn, calc_id, row["alt_id"])})
-    return {"calc": calc, "items": items}
+    source = conn.execute("SELECT * FROM calculation_inputs WHERE calc_id=?", (calc_id,)).fetchone()
+    return {"calc": calc, "items": items, "source": dict(source) if source else None}
+
+
+def verify_result(view):
+    if view is None or len(view["items"]) < 3:
+        return "В сохранённом расчёте недостаточно объектов."
+    source = view.get("source")
+    snapshots = None
+    if view["calc"]["verification_version"] and not source:
+        return "Утрачены исходные данные для проверки рекомендаций."
+    if source:
+        if source["rule_version"] != rules.VERSION:
+            return "Версия правил расчёта не поддерживается."
+        try:
+            snapshots = json.loads(source["snapshot"])
+        except (ValueError, TypeError):
+            return "Исходные данные расчёта повреждены."
+        if not isinstance(snapshots,dict) or len(snapshots) != len(view["items"]):
+            return "Исходные данные расчёта повреждены."
+    scores = []
+    order = []
+    for i, item in enumerate(view["items"]):
+        result = item["result"]
+        averages = [part["average"] for part in item["parts"]]
+        weights = [part["weight"] for part in item["parts"]]
+        if (len(averages) < 4 or not all(experts.SCALE_MIN <= avg <= experts.SCALE_MAX for avg in averages)
+                or not all(math.isfinite(weight) and weight > 0 for weight in weights) or not math.isfinite(sum(weights))):
+            return "Некорректные оценки или веса для объекта «" + result["alt_name"] + "»."
+        score = experts.weighted(averages, weights)
+        if not math.isclose(result["score"], score, rel_tol=0, abs_tol=1e-8):
+            return "Балл объекта «" + result["alt_name"] + "» не совпадает с расчётом по критериям."
+        if result["level"] not in rules.LEVELS or not item["fired"]:
+            return "У объекта «" + result["alt_name"] + "» нет обоснования срочности."
+        if snapshots is not None:
+            facts = snapshots.get(str(result["alt_id"]))
+            if not isinstance(facts, dict):
+                return "Нет исходных данных объекта."
+            try:
+                decision = rules.apply_rules(facts)
+                score_matches = math.isclose(facts["score"],score,rel_tol=0,abs_tol=1e-8)
+            except (KeyError, TypeError, ValueError):
+                return "Исходные данные объекта повреждены."
+            expected = [(r["code"], r["if"], r["then"]) for r in decision["fired"]]
+            actual = [(r["code"], r["if_text"], r["then_text"]) for r in item["fired"]]
+            if (result["level"] != decision["level"] or result["recommendation"] != decision["text"]
+                    or expected != actual or not score_matches):
+                return "Рекомендация или её обоснование не совпадают с повторным расчётом."
+        scores.append(result["score"])
+        order.append((-result["level"], -result["score"], result["alt_id"], i))
+    ranks = experts.places(scores)
+    for place, entry in enumerate(sorted(order), 1):
+        i = entry[3]
+        result = view["items"][i]["result"]
+        if result["rank"] != ranks[i] or result["place"] != place:
+            return "Место или очередь объекта «" + result["alt_name"] + "» не совпадает с расчётом."
+    return ""
+
+
+def valid_weights(values):
+    return bool(values) and all(math.isfinite(v) and v > 0 for v in values) and math.isfinite(sum(values))
+
+
+def save_weights(conn, actor_id, values):
+    if not auth.allowed(conn, actor_id, "веса"):
+        return "Менять веса может только администратор."
+    criteria = db.list_criteria(conn)
+    if len(values) != len(criteria) or not valid_weights(values):
+        return "Введите положительные числа. Общая сумма должна быть конечной."
+    total = sum(values)
+    normalized = [v / total for v in values]
+    if not valid_weights(normalized):
+        return "Слишком большая разница весов. Используйте сопоставимые числа."
+    with conn:
+        conn.executemany("UPDATE criteria SET weight=? WHERE id=?",
+                         [(v,c["id"]) for v,c in zip(normalized,criteria)])
+    return ""

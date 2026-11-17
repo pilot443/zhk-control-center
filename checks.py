@@ -1,17 +1,20 @@
+import math
+
+
 def is_int(text):
     text = text.strip()
     if text.startswith("-"):
         text = text[1:]
-    return text.isdigit()
+    return text.isdecimal()
 
 
 def is_number(text):
     text = text.strip().replace(",", ".")
     if text.startswith("-"):
         text = text[1:]
-    if text.count(".") > 1:
+    if text.count(".") > 1 or not text.replace(".", "").isdecimal():
         return False
-    return text.replace(".", "").isdigit()
+    return math.isfinite(float(text))
 
 
 def to_number(text):

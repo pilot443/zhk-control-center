@@ -13,14 +13,4 @@ if ! python3 -c 'import PySide6' >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "Запускаю центр управления..."
-python3 center_app.py &
-CENTER_PID=$!
-sleep 2
-echo "Запускаю эмулятор..."
-python3 emulator_app.py &
-EMU_PID=$!
-
-echo "Оба окна запущены. Закройте их для завершения приложения."
-wait "$CENTER_PID"
-wait "$EMU_PID"
+exec python3 cabinet_app.py

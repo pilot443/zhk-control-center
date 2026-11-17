@@ -49,6 +49,47 @@ def index_level(obj, tickets):
         return "критично"
 
 
+def verified_state(obj, tickets):
+    order = {"норма": 0, "внимание": 1, "неисправен": 2, "авария": 3}
+    statuses = {}
+    for kind, value in obj["sensors"].items():
+        if kind not in NORMS or not isinstance(value, (int, float)):
+            return None
+        status = sensors.status_of(obj, kind)
+        if not sensors.matches_status(obj, kind, status):
+            return None
+        statuses[kind] = status
+    status = sensors.object_status(obj)
+    if status != max(statuses.values(), key=order.get, default="норма"):
+        return None
+    ratings = obj["ratings"]
+    if not all(isinstance(rating, (int, float)) and 1 <= rating <= 5 for rating in ratings):
+        return None
+    parts = index_parts(obj, tickets)
+    points = {"норма": 100, "внимание": 50, "неисправен": 0, "авария": 0}
+    sensor_part = sum(points[item] for item in statuses.values()) / len(statuses) if statuses else 100
+    resident_part = sum(ratings) / len(ratings) / 5 * 100 if ratings else 100
+    open_tickets = sum(ticket["object"] == obj["id"] and ticket["status"] in OPEN for ticket in tickets)
+    ticket_part = max(0, 100 - 20 * open_tickets)
+    value = object_index(obj, tickets)
+    level = index_level(obj, tickets)
+    w1, w2, w3 = INDEX_WEIGHTS
+    if parts != (sensor_part, resident_part, ticket_part):
+        return None
+    if value != round(w1 * sensor_part + w2 * resident_part + w3 * ticket_part, 1):
+        return None
+    ranges = {"в порядке": (80, 101), "есть замечания": (60, 80), "плохо": (40, 60), "критично": (0, 40)}
+    if level not in ranges:
+        return None
+    low, high = ranges[level]
+    if status == "авария":
+        if level != "критично":
+            return None
+    elif not low <= value < high:
+        return None
+    return {"statuses": statuses, "status": status, "index": value, "level": level, "parts": parts, "open": open_tickets}
+
+
 def rating_key(obj):
     if sensors.object_status(obj) == "авария":
         return (0, obj["index"])
@@ -98,6 +139,8 @@ def handle_sensor(parts, objects, tickets):
     obj["sensors"][kind] = value
     sensors.remember(obj, kind, value)
     status = sensors.status_of(obj, kind)
+    if not sensors.matches_status(obj, kind, status):
+        return "ошибка: состояние датчика не прошло проверку"
     line = obj["name"] + ", " + kind + ": " + sensors.value_text(kind, value) + " (" + status + ")"
     ticket = check_sensor(obj, tickets, kind)
     if ticket is not None:

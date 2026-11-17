@@ -88,6 +88,7 @@ QLabel#status[good="true"] { color: %(GREEN)s; }
 
 def make_label(text, name="", wrap=True):
     lab = QLabel(text)
+    lab.setTextFormat(Qt.TextFormat.PlainText)
     if name != "":
         lab.setObjectName(name)
     lab.setWordWrap(wrap)
@@ -197,21 +198,26 @@ def put_widget(table, row, col, widget):
 
 
 def put_chip(table, row, col, text, level):
-    chip = QLabel(text)
-    chip.setObjectName("chip")
-    chip.setProperty("level", str(level))
     holder = QWidget()
     lay = QHBoxLayout(holder)
     lay.setContentsMargins(8, 0, 8, 0)
-    lay.addWidget(chip, 0, Qt.AlignmentFlag.AlignVCenter)
-    lay.addStretch()
+    chip = make_chip(text, level)
+    chip.setParent(holder)
+    chip.ensurePolished()
+    chip.setMinimumWidth(chip.minimumSizeHint().width())
+    header = table.horizontalHeaderItem(col)
+    align = Qt.AlignmentFlag.AlignLeft
+    if header is not None and header.textAlignment() & Qt.AlignmentFlag.AlignHCenter:
+        align = Qt.AlignmentFlag.AlignHCenter
+    lay.addWidget(chip, 0, align | Qt.AlignmentFlag.AlignVCenter)
     table.setCellWidget(row, col, holder)
 
 
 def make_chip(text, level):
-    chip = QLabel(text)
-    chip.setObjectName("chip")
+    chip = make_label(text, "chip", False)
     chip.setProperty("level", str(level))
+    chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    chip.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
     return chip
 
 

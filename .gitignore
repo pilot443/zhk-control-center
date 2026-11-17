@@ -3,3 +3,13 @@ __pycache__/
 .DS_Store
 данные/
 обмен/
+.env
+.env.*
+!.env.example
+secrets.local.*
+.venv/
+_venv/
+*.key
+*.pem
+
+обмен-демо/

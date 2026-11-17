@@ -48,7 +48,7 @@ def fit_line(values):
 
 
 def steps_to(limit, current, fitted, slope):
-    if limit is None:
+    if limit is None or slope == 0:
         return None
     if slope > 0 and current >= limit:
         return 0
@@ -91,8 +91,12 @@ def forecast(kind, values):
     result["intercept"] = intercept
     result["r2"] = r2
     if r2 is None:
-        result["level"] = 1
-        result["risk"] = RISKS[1]
+        result["level"] = {"авария": 3, "внимание": 2}.get(status, 1)
+        result["risk"] = RISKS[result["level"]]
+        if status in ("авария", "внимание"):
+            result["text"] = "Тренда нет: показания одинаковые и уже вне нормы (" + status + ")."
+            result["advice"] = "Проверить датчик и связаться со службой «" + data.SERVICES[kind] + "»."
+            return result
         result["trust"] = "высокое"
         result["text"] = "Все " + str(n) + " показаний одинаковые, тренда нет."
         if n >= data.STUCK_COUNT:
@@ -173,13 +177,66 @@ def forecast(kind, values):
     return result
 
 
+def verify_forecast(item):
+    if not item["ok"]:
+        return True
+    values = item["values"]
+    if len(values) < MIN_POINTS or item["current"] != values[-1]:
+        return False
+    slope, intercept = item["slope"], item["intercept"]
+    fitted = intercept + slope * (len(values) - 1)
+    residuals = [value - (intercept + slope * i) for i, value in enumerate(values)]
+    if not math.isclose(sum(residuals), 0, abs_tol=1e-8):
+        return False
+    if not math.isclose(sum(i * error for i, error in enumerate(residuals)), 0, abs_tol=1e-8):
+        return False
+    mean = sum(values) / len(values)
+    variance = sum((value - mean) ** 2 for value in values)
+    if variance == 0:
+        return item["r2"] is None and item["to_warning"] is None and item["to_alarm"] is None
+    r2 = 1 - sum(error ** 2 for error in residuals) / variance
+    if item["r2"] is None or not math.isclose(r2, item["r2"], abs_tol=1e-8):
+        return False
+    a, b, c, d = data.NORMS[item["kind"]]
+    limits = (b, d) if slope > 0 else (a if a > 0 else None, c if c > 0 else None)
+    if (item["warning_limit"], item["alarm_limit"]) != limits:
+        return False
+    for limit, steps in zip(limits, (item["to_warning"], item["to_alarm"])):
+        if limit is None or item["r2"] < R2_WEAK or slope == 0:
+            if steps is not None:
+                return False
+            continue
+        if steps is None or not math.isfinite(steps) or steps < 0:
+            return False
+        if steps > 0 and not math.isclose(fitted + slope * steps, limit, abs_tol=1e-8):
+            return False
+        if steps == 0 and all((value - limit) * slope < 0 for value in (item["current"], fitted)):
+            return False
+    return True
+
+
 def forecast_object(obj):
     results = []
     history = obj.get("history", {})
     for kind in obj["sensors"]:
         if sensors.is_binary(kind):
             continue
-        results.append(forecast(kind, history.get(kind, [])))
+        values = history.get(kind, [])
+        if not all(isinstance(value, (int, float)) and math.isfinite(value) for value in values):
+            results.append(empty_result(kind, [], "Показания не прошли проверку: нужны конечные числа."))
+            continue
+        current = obj["sensors"][kind]
+        status = sensors.sensor_status(kind, current)
+        if status == "неисправен" or sensors.is_stuck(obj, kind):
+            results.append(empty_result(kind, values, "Текущий датчик неисправен или завис. Сначала проверьте его."))
+            continue
+        if values and values[-1] != current:
+            results.append(empty_result(kind, values, "Последнее показание не совпадает с историей. Прогноз приостановлен."))
+            continue
+        item = forecast(kind, values)
+        if not verify_forecast(item):
+            item = empty_result(kind, values, "Результат прогноза не прошёл проверку по показаниям.")
+        results.append(item)
     return results
 
 

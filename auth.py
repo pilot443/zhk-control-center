@@ -2,10 +2,11 @@ import os
 import hashlib
 import db
 
-ROLES = ["администратор", "диспетчер", "эксперт"]
+ROLES = ["администратор", "диспетчер", "эксперт", "житель"]
 ADMIN = "администратор"
 DISPATCHER = "диспетчер"
 EXPERT = "эксперт"
+RESIDENT = "житель"
 
 RIGHTS = {
     "оценивать": [EXPERT],
@@ -13,15 +14,18 @@ RIGHTS = {
     "история": [DISPATCHER, ADMIN],
     "веса": [ADMIN],
     "пользователи": [ADMIN],
+    "центр": [ADMIN, DISPATCHER],
 }
 
 PAGES = {
+    RESIDENT: ["жильё", "кабинет"],
     ADMIN: ["кабинет", "оценки", "критерии", "результаты", "прогноз", "история", "пользователи"],
     DISPATCHER: ["кабинет", "оценки", "критерии", "результаты", "прогноз", "история"],
     EXPERT: ["кабинет", "оценки", "критерии", "результаты", "прогноз"],
 }
 
 ROLE_TEXT = {
+    RESIDENT: "Ведёт свои квартиры и частные дома, сохраняет показания и получает разбор состояния жилья.",
     ADMIN: "Управляет пользователями и ролями, меняет веса критериев, запускает расчёт, видит историю.",
     DISPATCHER: "Принимает решение: запускает расчёт, смотрит рекомендации и историю. Оценки не ставит.",
     EXPERT: "Ставит оценки объектам по критериям и смотрит результаты. Расчёт не запускает.",
@@ -40,6 +44,20 @@ ITERATIONS = 120000
 
 def can(role, action):
     return role in RIGHTS[action]
+
+
+def allowed(conn, actor, action):
+    actor_id = actor["id"] if hasattr(actor, "keys") else actor
+    current = db.get_user(conn, actor_id)
+    return current is not None and not current["must_change_password"] and can(current["role"], action)
+
+
+def bootstrap_admin(conn, login, name, email, password, password2):
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if db.count_users(conn):
+            return None, "Владелец уже создан. Зарегистрируйтесь как житель."
+        return register(conn, login, name, email, password, password2, ADMIN, False)
 
 
 def new_salt():
@@ -83,7 +101,7 @@ def check_password_text(password):
     return ""
 
 
-def register(conn, login, name, email, password, password2):
+def register(conn, login, name, email, password, password2, role=EXPERT, commit=True):
     login = login.strip().lower()
     name = name.strip()
     email = email.strip()
@@ -107,7 +125,7 @@ def register(conn, login, name, email, password, password2):
     if db.find_email(conn, email) is not None:
         return None, "Эта почта уже зарегистрирована."
     salt = new_salt()
-    user_id = db.add_user(conn, login, name, email, salt, hash_password(password, salt), EXPERT)
+    user_id = db.add_user(conn, login, name, email, salt, hash_password(password, salt), role, commit)
     return db.get_user(conn, user_id), ""
 
 
@@ -153,16 +171,18 @@ def save_profile(conn, user_id, name, email):
 
 
 def change_role(conn, admin, user_id, role):
-    if not can(admin["role"], "пользователи"):
-        return "Менять роли может только администратор."
-    if role not in ROLES:
-        return "Такой роли нет."
-    target = db.get_user(conn, user_id)
-    if target is None:
-        return "Пользователь не найден."
-    if target["role"] == ADMIN and role != ADMIN and db.count_role(conn, ADMIN) <= 1:
-        return "Нельзя убрать последнего администратора."
-    db.set_role(conn, user_id, role)
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if not allowed(conn, admin, "пользователи"):
+            return "Менять роли может только администратор."
+        if role not in ROLES:
+            return "Такой роли нет."
+        target = db.get_user(conn,user_id)
+        if target is None:
+            return "Пользователь не найден."
+        if target["role"] == ADMIN and role != ADMIN and db.count_role(conn,ADMIN) <= 1:
+            return "Нельзя убрать последнего администратора."
+        conn.execute("UPDATE users SET role=? WHERE id=?", (role,user_id))
     return ""
 
 
@@ -172,3 +192,11 @@ def seed_users(conn):
     for login, name, email, password, role in DEMO_ACCOUNTS:
         salt = new_salt()
         db.add_user(conn, login, name, email, salt, hash_password(password, salt), role)
+
+
+def require_demo_password_change(conn):
+    with conn:
+        for login, name, email, password, role in DEMO_ACCOUNTS:
+            user = db.find_user(conn,login)
+            if user is not None and hash_password(password,user["salt"]) == user["hash"]:
+                conn.execute("UPDATE users SET must_change_password=1 WHERE id=?", (user["id"],))

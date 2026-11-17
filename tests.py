@@ -169,7 +169,7 @@ check("опасность протечки 4", people.find_open(tickets, 4, "п�
 
 print()
 print("Сохранение в файл (идея из варианта Влада)")
-storage.FILE = os.path.join(storage.FOLDER, "тест.json")
+storage.FILE = os.path.join(storage.FOLDER, "тест.db")
 storage.save(objects, tickets, 7)
 state = storage.load()
 check("день сохранён", state["day"], 7)
@@ -178,7 +178,7 @@ check("обращения сохранены", len(state["tickets"]), len(ticket
 check("служба обращения сохранена", state["tickets"][len(state["tickets"]) - 1]["service"], "Электротехническая бригада")
 check("история датчика сохранена", state["objects"][3]["history"]["газ"], objects[3]["history"]["газ"])
 storage.erase()
-check("файл удалён, читать нечего", storage.load(), None)
+check("состояние удалено, читать нечего", storage.load(), None)
 
 print()
 print("Сверка с тестами варианта Влада: те же формулы дают те же числа")
@@ -215,3 +215,6 @@ check("строка объекта", center.object_line(objects[0]), "объек
 
 print()
 print("Итого: верно " + str(passed) + ", ошибок " + str(failed))
+
+if failed:
+    raise SystemExit(1)

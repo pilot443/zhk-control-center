@@ -1,7 +1,7 @@
 import sys
 import time
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QStackedWidget, QListWidget,
+from PySide6.QtWidgets import (QMainWindow, QWidget, QBoxLayout, QVBoxLayout, QHBoxLayout, QLabel, QStackedWidget, QListWidget,
                                QListWidgetItem, QComboBox, QFrame, QDialog, QFileDialog, QApplication)
 import data
 import sensors
@@ -10,6 +10,8 @@ import center
 import channel
 import checks
 import storage
+import auth
+import request_ui
 from qt_ui import (make_app, make_label, make_button, make_card, make_field, with_caption, make_page, scrolled,
                    make_table, make_chip, set_message, fill_table, selected_id, make_kpi, set_kpi, add_action,
                    clear_layout, chip_level, ask, show_message)
@@ -21,11 +23,12 @@ done = 0
 dialog_id = None
 current_page = "Панель"
 log_items = []
-PAGES = ["Панель", "Поддержка", "Очередь проблем", "Рейтинг", "Объекты", "Отчёт", "Журнал"]
+PAGES = ["Панель", "Поддержка", "Очередь проблем", "Заявки жителей", "Рейтинг", "Объекты", "Отчёт", "Журнал"]
 LOG_FILTERS = ["Все события", "Датчики", "Жители", "Действия центра"]
 LOG_SOURCES = {"Все события": ["датчик", "житель", "центр", "обмен"], "Датчики": ["датчик"], "Жители": ["житель"],
                "Действия центра": ["центр", "обмен"]}
 LOG_SHOWN = 100
+PANEL_SIDE_BY_SIDE_WIDTH = 1500
 
 window = None
 log_table = None
@@ -34,6 +37,10 @@ content = None
 holders = {}
 pages = {}
 toast = None
+session_conn = None
+session_actor = None
+return_window = None
+request_revision = None
 
 
 def load_saved():
@@ -87,6 +94,9 @@ def send_sync():
 
 
 def resend():
+    if not authorized():
+        close_session()
+        return
     send_sync()
     add_log("данные отправлены эмулятору заново")
 
@@ -110,6 +120,9 @@ def on_nav(row):
 def refresh_nav():
     stats = center.calculate_statistics(objects, tickets)
     badges = {"Поддержка": stats["new"], "Очередь проблем": stats["center"] + stats["work"]}
+    if authorized():
+        badges["Заявки жителей"] = session_conn.execute(
+            "SELECT COUNT(*) FROM resident_requests WHERE status='новое'").fetchone()[0]
     for row in range(nav.count()):
         name = nav.item(row).data(Qt.ItemDataRole.UserRole)
         text = name
@@ -165,9 +178,13 @@ def draw_info(mood, index_text, formula):
 def fill_panel():
     rows = []
     for obj in objects:
+        state = center.verified_state(obj, tickets)
+        if state is None:
+            rows.append({"id": obj["id"], "cells": [obj["id"], obj["name"], "Ошибка проверки", "-", "-", "-"]})
+            continue
         rows.append({"id": obj["id"], "cells": [
-            obj["id"], obj["name"], ("chip", sensors.object_status(obj)), center.object_index(obj, tickets),
-            ("chip", center.index_level(obj, tickets)), people.open_count(tickets, obj["id"])]})
+            obj["id"], obj["name"], ("chip", state["status"]), state["index"],
+            ("chip", state["level"]), state["open"]]})
     fill_table(panel_table, rows, "Объектов нет, добавьте их в разделе «Объекты»")
     if selected_id(panel_table) is None and len(objects) > 0:
         panel_table.selectRow(0)
@@ -189,24 +206,32 @@ def fill_card():
         card_address.setText("")
         fill_table(sensor_table, [])
         draw_info("", "Индекс состояния", "")
+        set_message(info_check, "")
         return
     card_title.setText(obj["name"])
     card_address.setText(obj["kind"] + " · " + obj["address"] + " · помещений " + str(obj["rooms"]))
-    level = center.index_level(obj, tickets)
+    state = center.verified_state(obj, tickets)
+    if state is None:
+        fill_table(sensor_table, [])
+        draw_info("", "Индекс состояния", "")
+        set_message(info_check, "Ошибка проверки: состояние датчиков или индекс не совпали с исходными данными.")
+        return
+    level = state["level"]
     card_chip_row.addWidget(make_chip(level, chip_level(level)))
     rows = []
-    for kind in obj["sensors"]:
+    for kind, status in state["statuses"].items():
         value = obj["sensors"][kind]
         rows.append({"id": kind, "cells": [kind, sensors.value_text(kind, value), sensors.norm_range(kind),
-                                           ("chip", sensors.status_of(obj, kind))]})
+                                           ("chip", status)]})
     fill_table(sensor_table, rows)
     mood = (str(len(obj["ratings"])) + " оценок · средняя " + str(round(people.average_rating(obj), 1)) +
             " · плохих " + str(round(people.bad_share(obj))) + "% · " + people.mood_level(obj))
-    d, r, t = center.index_parts(obj, tickets)
+    d, r, t = state["parts"]
     w1, w2, w3 = data.INDEX_WEIGHTS
     formula = (str(w1) + " × " + str(round(d, 1)) + " + " + str(w2) + " × " + str(round(r, 1)) +
                " + " + str(w3) + " × " + str(round(t, 1)))
-    draw_info(mood, "Индекс состояния " + str(center.object_index(obj, tickets)), formula)
+    draw_info(mood, "Индекс состояния " + str(state["index"]), formula)
+    set_message(info_check, "Проверено: статусы датчиков и индекс согласованы с показаниями и нормами.", True)
 
 
 def fill_support():
@@ -248,10 +273,14 @@ def fill_rating():
     rows = []
     place = 1
     for obj in center.rating(objects, tickets):
-        d, r, t = center.index_parts(obj, tickets)
+        state = center.verified_state(obj, tickets)
+        if state is None:
+            rows.append({"id": obj["id"], "cells": ["-", obj["name"], "-", "-", "-", "-", "Ошибка проверки"]})
+            continue
+        d, r, t = state["parts"]
         rows.append({"id": obj["id"], "cells": [
-            place, obj["name"], obj["index"], round(d, 1), round(r, 1), round(t, 1),
-            ("chip", center.index_level(obj, tickets))]})
+            place, obj["name"], state["index"], round(d, 1), round(r, 1), round(t, 1),
+            ("chip", state["level"])]})
         place += 1
     fill_table(rating_table, rows, "Объектов нет")
 
@@ -261,8 +290,10 @@ def fill_objects():
     rows = []
     for obj in objects:
         if query in obj["name"].lower() or query in obj["address"].lower():
+            state = center.verified_state(obj, tickets)
+            status = ("chip", state["status"]) if state is not None else "Ошибка проверки"
             rows.append({"id": obj["id"], "cells": [
-                obj["id"], obj["name"], obj["kind"], obj["address"], obj["rooms"], ("chip", sensors.object_status(obj))]})
+                obj["id"], obj["name"], obj["kind"], obj["address"], obj["rooms"], status]})
     fill_table(objects_table, rows, "Ничего не найдено")
     found_label.setText("найдено " + str(len(rows)) + " из " + str(len(objects)))
 
@@ -359,6 +390,9 @@ def fill_summary():
 
 
 def refresh_all():
+    if not authorized():
+        close_session()
+        return
     fill_summary()
     fill_panel()
     fill_support()
@@ -371,6 +405,9 @@ def refresh_all():
 
 
 def handle_line(text):
+    if not authorized():
+        close_session()
+        return
     if text.strip() == "синхронизация":
         send_sync()
         add_log("эмулятор запросил данные, отправили заново", "обмен")
@@ -390,6 +427,9 @@ def handle_line(text):
 
 
 def poll():
+    if not authorized():
+        close_session()
+        return
     global done
     channel.beat(channel.CENTER_PULSE)
     lines = channel.read_lines(channel.INBOX)
@@ -403,6 +443,12 @@ def poll():
     if changed:
         refresh_all()
     update_emulator_state()
+    global request_revision
+    revision = (session_conn.execute("PRAGMA data_version").fetchone()[0],session_conn.total_changes)
+    if revision != request_revision:
+        pages["Заявки жителей"].refresh_requests()
+        refresh_nav()
+        request_revision = revision
 
 
 def support_ticket():
@@ -413,6 +459,9 @@ def support_ticket():
 
 
 def support_forward():
+    if not authorized():
+        close_session()
+        return
     t = support_ticket()
     if t is None:
         return
@@ -423,6 +472,9 @@ def support_forward():
 
 
 def support_close():
+    if not authorized():
+        close_session()
+        return
     t = support_ticket()
     if t is None:
         return
@@ -440,6 +492,9 @@ def selected_queue_ticket():
 
 
 def take_ticket():
+    if not authorized():
+        close_session()
+        return
     t = selected_queue_ticket()
     if t is None:
         return
@@ -456,6 +511,9 @@ def take_ticket():
 
 
 def solve_ticket():
+    if not authorized():
+        close_session()
+        return
     t = selected_queue_ticket()
     if t is None:
         return
@@ -468,6 +526,9 @@ def solve_ticket():
 
 
 def next_day():
+    if not authorized():
+        close_session()
+        return
     global day
     center.new_day(objects, tickets)
     day += 1
@@ -477,6 +538,9 @@ def next_day():
 
 
 def reset_all():
+    if not authorized():
+        close_session()
+        return
     global objects, tickets, day
     if not ask("Начать с начала", "Вернуть начальные объекты и обращения? Сохранённые данные пропадут.", "Сбросить"):
         return
@@ -494,6 +558,9 @@ def reset_all():
 
 
 def open_emulator():
+    if not authorized():
+        close_session()
+        return
     if channel.is_alive(channel.EMULATOR_PULSE):
         show_message("Эмулятор", "Эмулятор уже запущен.")
         return
@@ -501,8 +568,15 @@ def open_emulator():
 
 
 def open_cabinet():
-    storage.save(objects, tickets, day)
-    channel.open_program("cabinet_app.py")
+    if not authorized():
+        close_session()
+        return
+    if return_window is not None:
+        return_window.showNormal()
+        return_window.raise_()
+        return_window.activateWindow()
+        return True
+    return False
 
 
 def show_about():
@@ -535,6 +609,9 @@ def read_form():
 
 
 def save_dialog():
+    if not authorized():
+        close_session()
+        return
     form = read_form()
     if form is None:
         return
@@ -637,6 +714,9 @@ def delete_selected():
 
 
 def delete_object(obj_id):
+    if not authorized():
+        close_session()
+        return
     obj = people.find_by_id(objects, obj_id)
     if obj is None:
         return
@@ -660,8 +740,9 @@ def delete_object(obj_id):
 
 def build_panel():
     global kpi_alarm, kpi_queue, kpi_support, kpi_index, panel_table, card_title, card_chip_row, card_address
-    global sensor_table, info_mood, info_index, info_formula
+    global sensor_table, info_mood, info_index, info_formula, info_check
     page, lay, head = make_page("Панель объектов", "Состояние объектов по датчикам и оценкам жителей. Сообщения от эмулятора приходят каждую секунду.")
+    head.addWidget(make_button("Личный кабинет", "primary", open_cabinet))
     head.addWidget(make_button("Добавить объект", "soft", add_dialog))
     kpis = QHBoxLayout()
     kpis.setSpacing(16)
@@ -675,7 +756,8 @@ def build_panel():
     main = QHBoxLayout()
     main.setSpacing(24)
     table_card, tl = make_card()
-    panel_table = make_table(["№", "Объект", "Датчики", "Индекс", "Уровень", "Открыто"], [40, 0, 110, 80, 140, 80])
+    panel_table = make_table(["№", "Объект", "Датчики", "Индекс", "Уровень", "Открыто"], [40, 0, 120, 80, 140, 80])
+    panel_table.horizontalHeaderItem(2).setTextAlignment(Qt.AlignmentFlag.AlignCenter)
     panel_table.currentCellChanged.connect(on_panel_row)
     tl.addWidget(panel_table)
     main.addWidget(table_card, 1, Qt.AlignmentFlag.AlignTop)
@@ -694,13 +776,17 @@ def build_panel():
     info_mood = make_label("", "muted")
     info_index = make_label("", "cardtitle")
     info_formula = make_label("", "muted")
+    info_check = make_label("", "msg")
     sl.addWidget(info_mood)
     sl.addWidget(info_index)
     sl.addWidget(info_formula)
+    sl.addWidget(info_check)
     sl.addWidget(make_label("При аварии уровень всегда «критично», какой бы ни был индекс.", "small"))
     sl.addWidget(make_button("Показать в очереди", "soft", go_queue))
     sl.addStretch()
     main.addWidget(side, 0, Qt.AlignmentFlag.AlignTop)
+    window.panel_layout = main
+    window.arrange_panel()
     lay.addLayout(main)
     lay.addStretch()
     return page
@@ -871,7 +957,7 @@ def build_menu():
     bar.setCornerWidget(status_label)
 
 
-def build_shell():
+def build_shell(open_forecast=None):
     global nav, content, day_title
     shell = QWidget()
     lay = QHBoxLayout(shell)
@@ -884,6 +970,12 @@ def build_shell():
     sl.setContentsMargins(20, 28, 20, 24)
     sl.addWidget(make_label("Центр управления", "h2", False))
     sl.addWidget(make_label("ЖК и здания · диспетчер", "muted", False))
+    if open_forecast is not None:
+        def show_forecast():
+            if open_cabinet():
+                open_forecast()
+        sl.addSpacing(12)
+        sl.addWidget(make_button("Прогноз и DeepSeek", "primary", show_forecast))
     sl.addSpacing(24)
     nav = QListWidget()
     nav.setObjectName("nav")
@@ -911,6 +1003,7 @@ def build_shell():
     pages["Объекты"] = build_objects()
     pages["Отчёт"] = build_report()
     pages["Журнал"] = build_log()
+    pages["Заявки жителей"] = request_ui.build(session_conn,session_actor)
     for name in PAGES:
         holders[name] = scrolled(pages[name])
         content.addWidget(holders[name])
@@ -941,20 +1034,24 @@ def on_quit():
     channel.stop(channel.CENTER_PULSE)
 
 
-def start():
-    global window, log_table, poll_timer
+def start(conn=None, actor_id=None, cabinet_window=None, *, open_forecast=None):
+    global window, log_table, poll_timer, session_conn, session_actor, request_revision, return_window
+    if conn is None or not auth.allowed(conn,actor_id,"центр"):
+        return None
     app = make_app()
     if channel.is_alive(channel.CENTER_PULSE):
         show_message("Центр управления", "Центр управления уже запущен.")
         return None
+    session_conn, session_actor, return_window = conn, actor_id, cabinet_window
+    request_revision = None
     restored = load_saved()
     log_table = None
-    window = QMainWindow()
+    window = StaffWindow()
     window.setWindowTitle("Центр управления ЖК и зданиями")
     window.resize(1440, 900)
     window.setMinimumSize(1100, 680)
     build_menu()
-    window.setCentralWidget(build_shell())
+    window.setCentralWidget(build_shell(open_forecast))
     build_toast()
     app.aboutToQuit.connect(on_quit)
     channel.clear(channel.INBOX)
@@ -971,6 +1068,7 @@ def start():
     refresh_all()
     fill_objects()
     fill_log()
+    pages["Заявки жителей"].refresh_requests()
     show_page("Панель")
     update_emulator_state()
     poll_timer = QTimer()
@@ -979,11 +1077,41 @@ def start():
     return window
 
 
+def authorized():
+    return session_conn is not None and auth.allowed(session_conn,session_actor,"центр")
+
+
+class StaffWindow(QMainWindow):
+    def arrange_panel(self):
+        if hasattr(self, "panel_layout"):
+            direction = (QBoxLayout.Direction.LeftToRight if self.width() >= PANEL_SIDE_BY_SIDE_WIDTH
+                         else QBoxLayout.Direction.TopToBottom)
+            self.panel_layout.setDirection(direction)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.arrange_panel()
+
+    def closeEvent(self,event):
+        global window, session_conn, session_actor, return_window
+        if "poll_timer" in globals():
+            poll_timer.stop()
+        channel.stop(channel.CENTER_PULSE)
+        session_conn = None
+        session_actor = None
+        return_window = None
+        window = None
+        event.accept()
+
+
+def close_session():
+    if window is not None:
+        window.close()
+
+
 def main():
-    if start() is None:
-        sys.exit()
-    window.show()
-    sys.exit(QApplication.instance().exec())
+    import cabinet_app
+    cabinet_app.main()
 
 
 if __name__ == "__main__":

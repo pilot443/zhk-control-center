@@ -1,29 +1,36 @@
-import os
 import json
+import os
+from contextlib import closing
 
-FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "данные")
-FILE = os.path.join(FOLDER, "состояние.json")
+import db
+
+FOLDER = db.FOLDER
+FILE = db.FILE
 
 
 def save(objects, tickets, day):
-    if not os.path.exists(FOLDER):
-        os.mkdir(FOLDER)
-    temp = FILE + ".tmp"
-    f = open(temp, "w", encoding="utf-8")
-    json.dump({"day": day, "objects": objects, "tickets": tickets}, f, ensure_ascii=False, indent=1)
-    f.close()
-    os.replace(temp, FILE)
+    os.makedirs(os.path.dirname(FILE), exist_ok=True)
+    with closing(db.connect(FILE)) as conn:
+        db.save_center(conn, objects, tickets, day)
 
 
 def load():
-    if not os.path.exists(FILE):
+    legacy = os.path.join(FOLDER, "состояние.json")
+    migrate = not db.DEMO and FILE == db.FILE and os.path.exists(legacy) and not os.path.exists(legacy + ".migrated")
+    if not os.path.exists(FILE) and not migrate:
         return None
-    f = open(FILE, "r", encoding="utf-8")
-    state = json.load(f)
-    f.close()
-    return state
+    with closing(db.connect(FILE)) as conn:
+        conn.execute("BEGIN")
+        state = db.load_center(conn)
+        if state is None and migrate:
+            with open(legacy, encoding="utf-8") as source:
+                state = json.load(source)
+            db.save_center(conn, state["objects"], state["tickets"], state["day"])
+            os.replace(legacy, legacy + ".migrated")
+        return state
 
 
 def erase():
     if os.path.exists(FILE):
-        os.remove(FILE)
+        with closing(db.connect(FILE)) as conn:
+            db.erase_center(conn)

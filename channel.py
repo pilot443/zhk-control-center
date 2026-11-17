@@ -4,7 +4,7 @@ import time
 import subprocess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FOLDER = os.path.join(HERE, "обмен")
+FOLDER = os.path.join(HERE, "обмен-демо" if os.environ.get("ZHK_DEMO") == "1" else "обмен")
 INBOX = os.path.join(FOLDER, "входящие.txt")
 COMMANDS = os.path.join(FOLDER, "команды.txt")
 CENTER_PULSE = os.path.join(FOLDER, "пульс-центр.txt")

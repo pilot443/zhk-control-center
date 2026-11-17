@@ -1,10 +1,18 @@
+import math
 import sys
-from PySide6.QtCore import Qt
+import os
+from html import escape
+
+if __name__ == "__main__" and "--demo" in sys.argv:
+    os.environ["ZHK_DEMO"] = "1"
+
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPen, QColor, QPainter, QBrush
 from PySide6.QtCharts import QChart, QChartView, QLineSeries, QValueAxis
+from PySide6.QtNetwork import QNetworkAccessManager
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit, QStackedWidget,
                                QListWidget, QListWidgetItem, QComboBox, QTextBrowser, QProgressBar, QFrame,
-                               QFileDialog, QSizePolicy)
+                               QFileDialog, QSizePolicy, QDialog)
 import auth
 import db
 import advisor
@@ -12,11 +20,14 @@ import experts
 import checks
 import data
 import ai
+import ai_api
+import housing
+import resident_ui
 from qt_ui import (COLORS, make_app, make_label, make_button, make_card, make_field, with_caption, make_page,
                    scrolled, make_table, put_text, put_widget, put_chip, make_chip, set_message, fit_table, fmt, ask,
                    clear_layout)
 
-NAMES = {"кабинет": "Мой кабинет", "оценки": "Оценки экспертов", "критерии": "Критерии и веса",
+NAMES = {"жильё": "Моё жильё", "кабинет": "Мой кабинет", "оценки": "Оценки экспертов", "критерии": "Критерии и веса",
          "результаты": "Результаты", "прогноз": "Прогноз датчиков", "история": "История", "пользователи": "Пользователи"}
 
 app = None
@@ -33,12 +44,13 @@ current_view = None
 score_boxes = {}
 forecast_objects = []
 fc_items = []
+fc_api_reply = None
 weight_boxes = []
 role_boxes = []
 
 
 def build_login():
-    global login_field, password_field, login_error, login_info
+    global login_field, password_field, login_error, login_info, register_resident, register_owner
     page = QWidget()
     page.setObjectName("page")
     lay = QVBoxLayout(page)
@@ -54,7 +66,7 @@ def build_login():
     logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
     box.addWidget(logo)
     box.addWidget(make_label("Вход в кабинет", "h2"))
-    box.addWidget(make_label("Экспертная оценка объектов ЖК. Войдите или создайте аккаунт эксперта.", "muted"))
+    box.addWidget(make_label("Войдите в свой аккаунт или зарегистрируйте квартиру либо частный дом.", "muted"))
     login_field = make_field("Логин")
     password_field = make_field("Пароль", True)
     password_field.returnPressed.connect(on_login)
@@ -66,8 +78,10 @@ def build_login():
     box.addWidget(login_error)
     box.addWidget(login_info)
     box.addWidget(make_button("Войти", "primary", on_login))
-    box.addWidget(make_button("Создать аккаунт", "", go_register))
-    box.addWidget(make_label("Учебные аккаунты для проверки перечислены в файле README-кабинет.txt.", "muted"))
+    register_resident = make_button("Регистрация жителя", "", go_register)
+    register_owner = make_button("Создать владельца приложения", "", lambda: go_register(owner=True))
+    box.addWidget(register_resident)
+    box.addWidget(register_owner)
     row.addWidget(card)
     row.addStretch()
     lay.addLayout(row)
@@ -76,7 +90,7 @@ def build_login():
 
 
 def build_register():
-    global reg_login, reg_name, reg_email, reg_pass, reg_pass2, reg_error
+    global reg_login, reg_name, reg_email, reg_pass, reg_pass2, reg_error, reg_home_fields, reg_home_widget, reg_hint
     page = QWidget()
     page.setObjectName("page")
     lay = QVBoxLayout(page)
@@ -86,8 +100,11 @@ def build_register():
     card, box = make_card()
     card.setFixedWidth(440)
     box.setSpacing(12)
-    box.addWidget(make_label("Регистрация", "h2"))
-    box.addWidget(make_label("Новый пользователь получает роль «эксперт». Роль диспетчера или администратора назначает администратор.", "muted"))
+    global reg_title
+    reg_title = make_label("", "h2")
+    box.addWidget(reg_title)
+    reg_hint = make_label("", "muted")
+    box.addWidget(reg_hint)
     reg_login = make_field("Латинские буквы и цифры")
     reg_name = make_field("Как к вам обращаться")
     reg_email = make_field("имя@сайт.ру")
@@ -98,6 +115,8 @@ def build_register():
     box.addWidget(with_caption("Почта", reg_email))
     box.addWidget(with_caption("Пароль", reg_pass))
     box.addWidget(with_caption("Повторите пароль", reg_pass2))
+    reg_home_widget, reg_home_fields = resident_ui.housing_fields()
+    box.addWidget(reg_home_widget)
     reg_error = make_label("", "msg")
     box.addWidget(reg_error)
     box.addWidget(make_button("Создать аккаунт", "primary", on_register))
@@ -110,11 +129,23 @@ def build_register():
 
 
 def go_login():
+    first = db.count_users(conn) == 0
+    register_owner.setVisible(first)
+    register_resident.setVisible(not first)
     set_message(login_error, "")
     outer.setCurrentIndex(0)
 
 
-def go_register():
+def go_register(*, owner=False):
+    global creating_owner
+    if owner != (db.count_users(conn) == 0):
+        go_login()
+        return
+    creating_owner = owner
+    reg_title.setText("Создание владельца" if owner else "Регистрация жителя")
+    reg_home_widget.setVisible(not owner)
+    reg_hint.setText("Придумайте пароль владельца приложения." if owner else
+                     "Укажите свои данные и выберите квартиру или частный дом.")
     set_message(reg_error, "")
     outer.setCurrentIndex(1)
 
@@ -126,7 +157,10 @@ def on_login():
         set_message(login_error, error)
         set_message(login_info, "")
         return
-    user = dict(row)
+    if row["must_change_password"] and not replace_demo_password(row,password_field.text()):
+        password_field.clear()
+        return
+    user = dict(db.get_user(conn,row["id"]))
     password_field.setText("")
     set_message(login_error, "")
     set_message(login_info, "")
@@ -134,7 +168,11 @@ def on_login():
 
 
 def on_register():
-    row, error = auth.register(conn, reg_login.text(), reg_name.text(), reg_email.text(), reg_pass.text(), reg_pass2.text())
+    if creating_owner:
+        row,error = auth.bootstrap_admin(conn,reg_login.text(),reg_name.text(),reg_email.text(),reg_pass.text(),reg_pass2.text())
+    else:
+        row, error = housing.register(conn, reg_login.text(), reg_name.text(), reg_email.text(), reg_pass.text(), reg_pass2.text(),
+                                      resident_ui.housing_values(reg_home_fields))
     if row is None:
         set_message(reg_error, error)
         return
@@ -142,20 +180,25 @@ def on_register():
     password_field.setText("")
     for field in [reg_login, reg_name, reg_email, reg_pass, reg_pass2]:
         field.setText("")
+    for key in ("complex", "address", "apartment"):
+        reg_home_fields[key].clear()
     go_login()
     set_message(login_info, "Аккаунт создан. Введите пароль и войдите.", True)
 
 
 def on_logout():
     global user, current_view
+    reset_api_explanation()
+    resident_ui.logout()
+    close_center()
     user = None
     current_view = None
     set_message(login_info, "")
-    outer.setCurrentIndex(0)
+    go_login()
 
 
 def build_shell():
-    global nav, content, side_name, side_role_box
+    global nav, content, side_name, side_role_box, center_button
     shell = QWidget()
     lay = QHBoxLayout(shell)
     lay.setContentsMargins(0, 0, 0, 0)
@@ -175,7 +218,7 @@ def build_shell():
     names = QVBoxLayout()
     names.setSpacing(0)
     names.addWidget(make_label("Кабинет", "h2", False))
-    names.addWidget(make_label("Экспертная оценка", "muted", False))
+    names.addWidget(make_label("Жильё и показания", "muted", False))
     brand.addLayout(names)
     brand.addStretch()
     sl.addLayout(brand)
@@ -190,10 +233,13 @@ def build_shell():
     side_role_box = QHBoxLayout()
     side_role_box.setContentsMargins(0, 6, 0, 12)
     sl.addLayout(side_role_box)
+    center_button = make_button("Открыть центр", "primary", on_open_center)
+    sl.addWidget(center_button)
     sl.addWidget(make_button("Выйти", "", on_logout))
     lay.addWidget(side)
     content = QStackedWidget()
     lay.addWidget(content, 1)
+    pages["жильё"] = resident_ui.build()
     pages["кабинет"] = build_cabinet()
     pages["оценки"] = build_scores()
     pages["критерии"] = build_criteria()
@@ -204,6 +250,7 @@ def build_shell():
     for key in pages:
         holders[key] = scrolled(pages[key])
         content.addWidget(holders[key])
+    fillers["жильё"] = fill_housing
     fillers["кабинет"] = fill_cabinet
     fillers["оценки"] = fill_scores
     fillers["критерии"] = fill_criteria
@@ -215,6 +262,7 @@ def build_shell():
 
 
 def start_shell():
+    center_button.setVisible(auth.allowed(conn,user["id"],"центр"))
     side_name.setText(user["name"])
     clear_layout(side_role_box)
     side_role_box.addWidget(make_chip(user["role"], "4" if user["role"] == auth.ADMIN else "0"))
@@ -241,7 +289,11 @@ def go_page(key):
 def on_nav(row):
     if row < 0 or user is None:
         return
+    if not refresh_session():
+        return
     key = nav.item(row).data(Qt.ItemDataRole.UserRole)
+    if key not in auth.PAGES[user["role"]]:
+        return
     content.setCurrentWidget(holders[key])
     fillers[key]()
 
@@ -304,6 +356,10 @@ def build_cabinet():
     return page
 
 
+def fill_housing():
+    resident_ui.fill(user, conn)
+
+
 def fill_cabinet():
     global user
     user = dict(db.get_user(conn, user["id"]))
@@ -363,6 +419,7 @@ def build_scores():
     legend_card, gl = make_card()
     gl.addWidget(make_label("Что значат критерии", "cardtitle"))
     legend_label = make_label("", "")
+    legend_label.setTextFormat(Qt.TextFormat.RichText)
     gl.addWidget(legend_label)
     lay.addWidget(legend_card)
     lay.addStretch()
@@ -377,7 +434,7 @@ def fill_scores():
     criteria = db.list_criteria(conn)
     legend = ""
     for crit in criteria:
-        legend = legend + "<b>" + crit["name"] + ".</b> " + crit["hint"] + "<br>"
+        legend = legend + "<b>" + escape(crit["name"]) + ".</b> " + escape(crit["hint"]) + "<br>"
     legend_label.setText(legend)
     set_message(score_msg, "")
     clear_layout(score_table_holder)
@@ -447,9 +504,8 @@ def build_criteria():
 def fill_criteria():
     global weight_boxes
     criteria = db.list_criteria(conn)
-    total = 0
-    for crit in criteria:
-        total = total + crit["weight"]
+    valid = advisor.valid_weights([crit["weight"] for crit in criteria])
+    total = sum(crit["weight"] for crit in criteria) if valid else 1
     fit_table(crit_table, len(criteria))
     crit_table.verticalHeader().setDefaultSectionSize(64)
     crit_table.setFixedHeight(40 + 64 * len(criteria) + 4)
@@ -458,7 +514,7 @@ def fill_criteria():
     for r in range(len(criteria)):
         put_text(crit_table, r, 0, criteria[r]["name"])
         put_text(crit_table, r, 1, criteria[r]["hint"])
-        percent = criteria[r]["weight"] / total * 100
+        percent = criteria[r]["weight"] / total * 100 if valid else 0
         if can_edit:
             box = QLineEdit(fmt(percent))
             put_widget(crit_table, r, 2, box)
@@ -466,7 +522,7 @@ def fill_criteria():
         else:
             put_text(crit_table, r, 2, fmt(percent) + " %")
     crit_save.setVisible(can_edit)
-    set_message(crit_msg, "")
+    set_message(crit_msg, "" if valid else "Веса повреждены. Введите новые положительные значения и сохраните.")
 
 
 def on_save_weights():
@@ -476,15 +532,16 @@ def on_save_weights():
             set_message(crit_msg, "Вес это положительное число, например 35.")
             return
         values.append(checks.to_number(box.text()))
-    total = sum(values)
-    for i in range(len(weight_boxes)):
-        db.set_weight(conn, weight_boxes[i][0], values[i] / total)
+    error = advisor.save_weights(conn,user["id"],values)
+    if error:
+        set_message(crit_msg,error)
+        return
     fill_criteria()
     set_message(crit_msg, "Веса сохранены, сумма приведена к 100 %. Новые веса действуют со следующего расчёта.", True)
 
 
 def build_results():
-    global res_calc_button, res_csv_button, res_info, res_note, res_table, res_text, res_msg
+    global res_calc_button, res_csv_button, res_info, res_note, res_table, res_text, res_msg, res_check
     page, lay, head = make_page("Результаты и рекомендации", "Балл экспертов, очередь работ и объяснение: какие критерии и правила привели к выводу.")
     res_calc_button = make_button("Рассчитать", "primary", on_calculate)
     res_csv_button = make_button("Сохранить в CSV", "", on_save_csv)
@@ -492,6 +549,8 @@ def build_results():
     head.addWidget(res_calc_button)
     res_msg = make_label("", "msg")
     lay.addWidget(res_msg)
+    res_check = make_label("", "msg")
+    lay.addWidget(res_check)
     res_info = make_label("", "muted")
     lay.addWidget(res_info)
     res_note = make_label("", "warn")
@@ -529,13 +588,17 @@ def current_calc_id():
 
 
 def on_calculate():
+    if not authorized("считать"):
+        return
     advisor.refresh_alternatives(conn)
     calc_id, error = advisor.calculate(conn, user["id"])
     if error != "":
         set_message(res_msg, error)
         return
-    show_calculation(calc_id)
-    set_message(res_msg, "Расчёт выполнен и записан в историю.", True)
+    if show_calculation(calc_id):
+        set_message(res_msg, "Расчёт выполнен и записан в историю.", True)
+    else:
+        set_message(res_msg, "")
 
 
 def show_calculation(calc_id):
@@ -544,16 +607,27 @@ def show_calculation(calc_id):
     res_table.setRowCount(0)
     res_table.blockSignals(False)
     res_text.setHtml("")
+    res_csv_button.setEnabled(False)
+    res_note.setVisible(False)
+    set_message(res_check, "")
+    current_view = None
     if calc_id == 0:
-        current_view = None
-        res_csv_button.setEnabled(False)
-        res_note.setVisible(False)
         if auth.can(user["role"], "считать"):
             res_info.setText("Расчёта пока нет. Когда три эксперта заполнят оценки, нажмите «Рассчитать».")
         else:
             res_info.setText("Расчёта пока нет. Его запускает диспетчер или администратор, когда три эксперта закончат оценки.")
-        return
-    current_view = advisor.result_view(conn, calc_id)
+        return False
+    view = advisor.result_view(conn, calc_id)
+    error = advisor.verify_result(view)
+    if error:
+        res_info.clear()
+        set_message(res_check, "Расчёт № " + str(calc_id) + " не прошёл проверку. " + error)
+        return False
+    current_view = view
+    if view.get("source"):
+        set_message(res_check, "Проверено: баллы, очередь и рекомендации пересчитаны по сохранённым данным.", True)
+    else:
+        set_message(res_check, "Старый расчёт: проверены баллы и очередь. Исходных данных для проверки рекомендаций нет.")
     calc = current_view["calc"]
     items = current_view["items"]
     res_csv_button.setEnabled(True)
@@ -585,6 +659,7 @@ def show_calculation(calc_id):
     fit_table(res_table, len(items))
     res_table.selectRow(0)
     show_explanation(0)
+    return True
 
 
 def on_result_row(row, col, prev_row, prev_col):
@@ -597,7 +672,7 @@ def show_explanation(row):
         return
     item = current_view["items"][row]
     res = item["result"]
-    html = "<h3>" + res["alt_name"] + "</h3>"
+    html = "<h3>" + escape(res["alt_name"]) + "</h3>"
     html = html + "<p>Балл экспертов <b>" + fmt(res["score"], 2) + " из 10</b>, место по баллу " + str(res["rank"]) + " из " + str(len(current_view["items"])) + ". Место в очереди работ: " + str(res["place"]) + ".</p>"
     html = html + "<p><b>Как получился балл.</b> Средняя оценка трёх экспертов по критерию умножается на вес критерия.</p>"
     html = html + "<table cellspacing='0' cellpadding='6'><tr><th align='left'>Критерий</th><th align='left'>Средняя оценка</th><th align='left'>Вес</th><th align='left'>Вклад в балл</th><th align='left'>Разброс экспертов</th></tr>"
@@ -606,12 +681,12 @@ def show_explanation(row):
         total_weight = total_weight + part["weight"]
     for part in item["parts"]:
         share = part["weight"] / total_weight
-        html = html + "<tr><td>" + part["crit_name"] + "</td><td>" + fmt(part["average"], 2) + "</td><td>" + fmt(share * 100, 0) + " %</td><td>" + fmt(part["average"] * share, 2) + "</td><td>" + str(part["spread"]) + "</td></tr>"
+        html = html + "<tr><td>" + escape(part["crit_name"]) + "</td><td>" + fmt(part["average"], 2) + "</td><td>" + fmt(share * 100, 0) + " %</td><td>" + fmt(part["average"] * share, 2) + "</td><td>" + str(part["spread"]) + "</td></tr>"
     html = html + "</table>"
     html = html + "<p><b>Какие правила сработали.</b></p>"
     for rule in item["fired"]:
-        html = html + "<p>" + rule["code"] + ". <b>ЕСЛИ</b> " + rule["if_text"] + ", <b>ТО</b> " + rule["then_text"] + ".</p>"
-    html = html + "<p><b>Рекомендация:</b> " + res["recommendation"] + ".</p>"
+        html = html + "<p>" + escape(rule["code"]) + ". <b>ЕСЛИ</b> " + escape(rule["if_text"]) + ", <b>ТО</b> " + escape(rule["then_text"]) + ".</p>"
+    html = html + "<p><b>Рекомендация:</b> " + escape(res["recommendation"]) + ".</p>"
     res_text.setHtml(html)
 
 
@@ -632,6 +707,7 @@ def on_save_csv():
 
 def build_forecast():
     global fc_object_box, fc_source_box, fc_msg, fc_table, fc_chart, fc_chart_view, fc_text
+    global fc_network, fc_api_button, fc_api_message
     page, lay, head = make_page("Прогноз датчиков", "Простая модель ИИ ищет тренд в последних показаниях датчика и предупреждает, что показание выйдет за норму, раньше чем это случится.")
     controls, cl = make_card()
     row = QHBoxLayout()
@@ -643,10 +719,12 @@ def build_forecast():
     fc_source_box.setMinimumWidth(260)
     row.addWidget(with_caption("Объект", fc_object_box))
     row.addWidget(with_caption("Откуда показания", fc_source_box))
-    run = make_button("Построить прогноз", "primary", on_forecast)
+    run = make_button("Построить прогноз", "primary", fill_forecast)
     row.addWidget(run, 0, Qt.AlignmentFlag.AlignBottom)
     row.addStretch()
     cl.addLayout(row)
+    example = make_button("Загрузить " + str(data.STUCK_COUNT) + " учебных показаний", "soft", load_forecast_example)
+    cl.addWidget(example, 0, Qt.AlignmentFlag.AlignLeft)
     fc_msg = make_label("", "msg")
     cl.addWidget(fc_msg)
     lay.addWidget(controls)
@@ -669,10 +747,21 @@ def build_forecast():
     fc_chart_view.setMinimumHeight(300)
     dl.addWidget(fc_chart_view)
     fc_text = make_label("", "")
+    fc_text.setTextFormat(Qt.TextFormat.RichText)
     dl.addWidget(fc_text)
     dl.addWidget(make_label("Как это работает и чего модель не умеет. " + ai.LIMITS_TEXT, "muted"))
+    fc_network = QNetworkAccessManager(page)
+    fc_network.finished.connect(on_api_finished)
+    fc_api_button = make_button("Пояснить через DeepSeek", "", on_api_explanation)
+    fc_api_button.setEnabled(False)
+    head.addWidget(fc_api_button)
+    fc_api_message = make_label("", "msg")
+    fc_api_message.setTextFormat(Qt.TextFormat.PlainText)
+    dl.addWidget(fc_api_message)
     lay.addWidget(detail)
     lay.addStretch()
+    fc_object_box.currentIndexChanged.connect(on_forecast)
+    fc_source_box.currentIndexChanged.connect(on_forecast)
     return page
 
 
@@ -684,10 +773,22 @@ def fill_forecast():
     fc_object_box.blockSignals(True)
     fc_object_box.clear()
     for obj in objects:
-        fc_object_box.addItem(obj["name"])
+        fc_object_box.addItem(obj["name"], obj["id"])
     if keep >= 0 and keep < len(objects):
         fc_object_box.setCurrentIndex(keep)
     fc_object_box.blockSignals(False)
+    on_forecast()
+
+
+def load_forecast_example():
+    fc_object_box.blockSignals(True)
+    fc_source_box.blockSignals(True)
+    example = fc_object_box.findData(2)
+    if example >= 0:
+        fc_object_box.setCurrentIndex(example)
+    fc_source_box.setCurrentIndex(1)
+    fc_object_box.blockSignals(False)
+    fc_source_box.blockSignals(False)
     on_forecast()
 
 
@@ -698,11 +799,12 @@ def steps_cell(item, steps):
         return "уже вышло"
     if steps > 99:
         return "очень нескоро"
-    return "через " + str(int(steps) + 1) + " показ."
+    return "через " + str(math.ceil(steps)) + " показ."
 
 
 def on_forecast():
     global fc_items
+    reset_api_explanation()
     fc_items = []
     index = fc_object_box.currentIndex()
     if index < 0 or index >= len(forecast_objects):
@@ -746,11 +848,13 @@ def on_forecast():
             best = r
     fc_table.blockSignals(False)
     if ready == 0:
-        set_message(fc_msg, "По этому объекту пока мало показаний (нужно не меньше " + str(ai.MIN_POINTS) + "). Запустите эмулятор в автоматическом режиме или выберите «Учебные показания».")
+        set_message(fc_msg, "По этому объекту пока мало показаний (нужно не меньше " + str(ai.MIN_POINTS) + "). Для проверки загрузите учебные показания кнопкой выше.")
     else:
         set_message(fc_msg, "")
     if len(fc_items) > 0:
-        fc_table.selectRow(best)
+        fc_table.blockSignals(True)
+        fc_table.setCurrentCell(best, 0)
+        fc_table.blockSignals(False)
         show_forecast(best)
 
 
@@ -763,11 +867,55 @@ def show_forecast(row):
     if row < 0 or row >= len(fc_items):
         return
     item = fc_items[row]
+    reset_api_explanation()
+    fc_api_button.setEnabled(item["ok"])
     text = "<b>" + item["kind"].capitalize() + ".</b> " + item["text"]
     if item["advice"] != "":
         text = text + "<br><b>Что делать:</b> " + item["advice"]
+    if item["ok"]:
+        text = text + "<br>Проверено: линия тренда согласована с показаниями и расчётом границ."
     fc_text.setText(text)
     draw_forecast_chart(item)
+
+
+def on_api_explanation():
+    global fc_api_reply
+    row = fc_table.currentRow()
+    if fc_api_reply is not None or row < 0 or row >= len(fc_items) or not fc_items[row]["ok"]:
+        return
+    fc_api_reply, error = ai_api.request_explanation(fc_network, fc_items[row])
+    if error:
+        set_message(fc_api_message, error)
+        return
+    fc_api_button.setEnabled(False)
+    set_message(fc_api_message, "Запрашиваем пояснение…")
+
+
+def on_api_finished(reply):
+    global fc_api_reply
+    if reply is fc_api_reply:
+        fc_api_reply = None
+        answer, error = ai_api.read_explanation(reply)
+        fc_api_button.setEnabled(True)
+        text = error or ("Ответ DeepSeek\n\n" + answer)
+        set_message(fc_api_message, text, not error)
+        QTimer.singleShot(0, show_forecast_answer)
+    reply.deleteLater()
+
+
+def show_forecast_answer():
+    if fc_api_message.isVisible():
+        holders["прогноз"].ensureWidgetVisible(fc_api_message, 0, 28)
+
+
+def reset_api_explanation():
+    global fc_api_reply
+    reply = fc_api_reply
+    fc_api_reply = None
+    if reply is not None:
+        reply.abort()
+    fc_api_button.setEnabled(False)
+    set_message(fc_api_message, "")
 
 
 def draw_forecast_chart(item):
@@ -966,9 +1114,11 @@ def on_save_roles():
 
 
 def on_fill_demo():
+    if not authorized("пользователи"):
+        return
     if not ask("Учебные оценки", "Оценки трёх экспертов будут заменены учебными. Продолжить?"):
         return
-    count, error = advisor.fill_demo(conn)
+    count, error = advisor.fill_demo(conn,user["id"])
     if error != "":
         set_message(tools_msg, error)
         return
@@ -976,6 +1126,8 @@ def on_fill_demo():
 
 
 def on_clear_scores():
+    if not authorized("пользователи"):
+        return
     if not ask("Очистить оценки", "Все оценки всех экспертов будут удалены. История расчётов останется. Продолжить?"):
         return
     db.clear_scores(conn)
@@ -983,27 +1135,106 @@ def on_clear_scores():
 
 
 def on_refresh_objects():
+    if not authorized("пользователи"):
+        return
     count = advisor.refresh_alternatives(conn)
     set_message(tools_msg, "Объектов в сравнении: " + str(count) + ".", True)
 
 
-def start(db_path=None):
-    global app, window, conn, outer
+def start(db_path=None, demo=False):
+    global app, window, conn, outer, session_timer, user
+    user = None
     app = make_app()
-    conn = advisor.open_database(db_path)
+    conn = advisor.open_database(db_path, demo=demo or os.environ.get("ZHK_DEMO") == "1")
     window = QWidget()
     window.setObjectName("page")
-    window.setWindowTitle("Кабинет и экспертная оценка · ЖК")
+    window.setWindowTitle("Личный кабинет · ЖК и частный дом")
     window.resize(1240, 860)
     window.setMinimumSize(1020, 700)
     lay = QVBoxLayout(window)
     lay.setContentsMargins(0, 0, 0, 0)
     outer = QStackedWidget()
     outer.addWidget(build_login())
-    outer.addWidget(build_register())
+    outer.addWidget(scrolled(build_register()))
     outer.addWidget(build_shell())
     lay.addWidget(outer)
+    go_login()
+    session_timer = QTimer(window)
+    session_timer.timeout.connect(refresh_session)
+    session_timer.start(1000)
     return window
+
+
+def replace_demo_password(account,old_password):
+    dialog = QDialog(window)
+    dialog.setWindowTitle("Задайте личный пароль")
+    layout = QVBoxLayout(dialog)
+    layout.addWidget(make_label("У этого аккаунта учебный пароль. Замените его перед входом.","muted"))
+    first = make_field("Новый пароль",True)
+    second = make_field("Повторите пароль",True)
+    error_label = make_label("","msg")
+    for widget in (first,second,error_label):
+        layout.addWidget(widget)
+    def save():
+        if first.text() == old_password:
+            set_message(error_label,"Новый пароль должен отличаться от учебного.")
+            return
+        error = auth.change_password(conn,account["id"],old_password,first.text(),second.text())
+        if error:
+            set_message(error_label,error)
+            return
+        dialog.accept()
+    layout.addWidget(make_button("Сохранить пароль","primary",save))
+    return dialog.exec() == QDialog.DialogCode.Accepted
+
+
+def refresh_session():
+    global user
+    if user is None:
+        return False
+    fresh = db.get_user(conn,user["id"])
+    if fresh is None:
+        on_logout()
+        return False
+    if fresh["role"] != user["role"]:
+        user = dict(fresh)
+        close_center()
+        reset_api_explanation()
+        current_view_reset()
+        start_shell()
+        return False
+    return True
+
+
+def current_view_reset():
+    global current_view
+    current_view = None
+    res_text.clear()
+    res_table.setRowCount(0)
+
+
+def authorized(action):
+    return refresh_session() and auth.allowed(conn,user["id"],action)
+
+
+def close_center():
+    center_module = sys.modules.get("center_app")
+    if center_module is not None:
+        center_module.close_session()
+
+
+def on_open_center():
+    if not authorized("центр"):
+        return
+    import center_app
+    if center_app.window is not None and center_app.authorized():
+        center_app.window.show()
+        center_app.window.raise_()
+        center_app.window.activateWindow()
+        return
+    staff_window = center_app.start(conn, user["id"], window, open_forecast=lambda: go_page("прогноз"))
+    if staff_window is not None:
+        staff_window.show()
 
 
 def main():
