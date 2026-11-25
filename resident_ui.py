@@ -24,9 +24,11 @@ def housing_fields():
     widget = QWidget()
     layout = QGridLayout(widget)
     layout.setContentsMargins(0, 0, 0, 0)
+    layout.setHorizontalSpacing(12)
+    layout.setVerticalSpacing(12)
     kind = QComboBox()
     kind.addItems(["Квартира", "Частный дом"])
-    complex_name = make_field("Название ЖК, если есть")
+    complex_name = make_field("Если есть")
     address = make_field("Город, улица, дом")
     apartment = make_field("Номер квартиры")
     fields = {"kind": kind, "complex": complex_name, "address": address, "apartment": apartment}

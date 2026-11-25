@@ -2,7 +2,7 @@ import sys
 import time
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QMainWindow, QWidget, QBoxLayout, QVBoxLayout, QHBoxLayout, QLabel, QStackedWidget, QListWidget,
-                               QListWidgetItem, QComboBox, QFrame, QDialog, QFileDialog, QApplication)
+                               QListWidgetItem, QComboBox, QFrame, QDialog, QFileDialog, QApplication, QLayout, QSizePolicy)
 import data
 import sensors
 import people
@@ -143,6 +143,10 @@ def open_queue():
 def show_toast(title, text):
     toast_title.setText(title)
     toast_text.setText(text)
+    toast.ensurePolished()
+    toast_title.ensurePolished()
+    toast_text.ensurePolished()
+    toast_button.ensurePolished()
     toast.adjustSize()
     toast.move(window.width() - toast.width() - 28, window.height() - toast.height() - 28)
     toast.show()
@@ -954,6 +958,8 @@ def build_menu():
     add_action(help_menu, "Отправить данные эмулятору", "", resend)
     add_action(help_menu, "Начать с начала", "", reset_all)
     status_label = make_label("", "status", False)
+    status_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+    status_label.setMinimumHeight(bar.sizeHint().height())
     bar.setCornerWidget(status_label)
 
 
@@ -991,7 +997,7 @@ def build_shell(open_forecast=None):
     dl.addWidget(day_title)
     dl.addWidget(make_label("Новый день обнуляет оценки и прибавляет день ожидания обращениям", "small"))
     dl.addWidget(make_button("Новый день", "", next_day))
-    day_card.setMinimumHeight(170)
+    day_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
     sl.addWidget(day_card)
     lay.addWidget(side)
     content = QStackedWidget()
@@ -1011,19 +1017,21 @@ def build_shell(open_forecast=None):
 
 
 def build_toast():
-    global toast, toast_title, toast_text, toast_timer
+    global toast, toast_title, toast_text, toast_button, toast_timer
     toast = QFrame(window)
     toast.setObjectName("toast")
     lay = QHBoxLayout(toast)
     lay.setContentsMargins(20, 14, 20, 14)
     lay.setSpacing(16)
+    lay.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
     texts = QVBoxLayout()
     toast_title = make_label("", "cardtitle", False)
     toast_text = make_label("", "small", False)
     texts.addWidget(toast_title)
     texts.addWidget(toast_text)
     lay.addLayout(texts)
-    lay.addWidget(make_button("Открыть", "lemon", open_queue))
+    toast_button = make_button("Открыть", "lemon", open_queue)
+    lay.addWidget(toast_button)
     toast.hide()
     toast_timer = QTimer()
     toast_timer.setSingleShot(True)

@@ -37,7 +37,7 @@ QLabel#chip { background: %(SURFACE_2)s; color: %(MUTED)s; border-radius: 10px; 
 QLabel#chip[level="4"] { background: %(ACCENT_CONTAINER)s; color: %(ACCENT)s; }
 QLabel#chip[level="3"] { background: %(WARN_BG)s; color: %(WARN_TEXT)s; }
 QLabel#chip[level="ok"] { background: %(GREEN_BG)s; color: %(GREEN)s; }
-QLineEdit { background: %(SURFACE)s; border: 1px solid %(BORDER_STRONG)s; border-radius: 12px; padding: 0 14px; min-height: 42px; }
+QLineEdit { background: %(SURFACE)s; border: 1px solid %(BORDER_STRONG)s; border-radius: 12px; padding: 0 14px; min-height: 42px; lineedit-password-character: 8226; }
 QLineEdit:focus { border: 2px solid %(ACCENT)s; }
 QPushButton { background: %(SURFACE)s; border: 1px solid %(BORDER_STRONG)s; border-radius: 14px; min-height: 42px; padding: 0 20px; font-family: "Onest SemiBold"; }
 QPushButton:hover { background: %(SURFACE_2)s; }
@@ -48,6 +48,7 @@ QPushButton#primary:pressed { background: %(ACCENT_PRESSED)s; }
 QPushButton#soft { background: %(ACCENT_CONTAINER)s; color: %(ACCENT)s; border: none; }
 QPushButton#soft:hover { background: #EFD9D7; }
 QPushButton#ghost { background: transparent; border: none; color: %(MUTED)s; }
+QPushButton#primary, QPushButton#soft, QPushButton#ghost { min-height: 44px; }
 QListWidget#nav { background: transparent; border: none; outline: 0; }
 QListWidget#nav::item { height: 40px; padding-left: 14px; border-radius: 12px; margin-bottom: 4px; }
 QListWidget#nav::item:hover { background: %(SURFACE_2)s; }
@@ -56,9 +57,13 @@ QTableWidget { background: %(SURFACE)s; border: none; outline: 0; selection-back
 QTableWidget::item { padding: 0 8px; border-bottom: 1px solid %(BORDER)s; }
 QTableWidget::item:selected { background: %(CANVAS)s; color: %(TEXT)s; }
 QHeaderView::section { background: %(SURFACE)s; color: %(MUTED)s; border: none; border-bottom: 1px solid %(BORDER)s; padding: 10px 8px; font-family: "Onest Medium"; font-size: 12px; }
-QComboBox { background: %(SURFACE)s; border: 1px solid %(BORDER_STRONG)s; border-radius: 10px; padding: 2px 8px; min-height: 32px; }
+QComboBox { background: %(SURFACE)s; border: 1px solid %(BORDER_STRONG)s; border-radius: 12px; padding: 0 14px; min-height: 42px; }
+QTableWidget QComboBox { min-height: 32px; padding: 2px 8px; border-radius: 10px; }
 QComboBox::drop-down { border: none; width: 28px; }
 QComboBox::down-arrow { image: url("%(CHEVRON)s"); width: 12px; height: 12px; }
+QDateEdit { background: %(SURFACE)s; border: 1px solid %(BORDER_STRONG)s; border-radius: 12px; padding: 0 14px; min-height: 37px; }
+QDateEdit::drop-down { border: none; width: 28px; }
+QDateEdit::down-arrow { image: url("%(CHEVRON)s"); width: 12px; height: 12px; }
 QComboBox QAbstractItemView { background: %(SURFACE)s; selection-background-color: %(ACCENT_CONTAINER)s; selection-color: %(ACCENT)s; border: 1px solid %(BORDER)s; }
 QTextBrowser { background: %(SURFACE)s; border: none; }
 QProgressBar#bar { background: %(SURFACE_2)s; border: none; border-radius: 6px; min-height: 12px; max-height: 12px; }

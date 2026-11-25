@@ -7,8 +7,8 @@ if __name__ == "__main__" and "--demo" in sys.argv:
     os.environ["ZHK_DEMO"] = "1"
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QPen, QColor, QPainter, QBrush
-from PySide6.QtCharts import QChart, QChartView, QLineSeries, QValueAxis
+from PySide6.QtGui import QPen, QColor, QPainter, QBrush, QFont
+from PySide6.QtCharts import QChart, QChartView, QLineSeries, QValueAxis, QLegend
 from PySide6.QtNetwork import QNetworkAccessManager
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit, QStackedWidget,
                                QListWidget, QListWidgetItem, QComboBox, QTextBrowser, QProgressBar, QFrame,
@@ -210,13 +210,14 @@ def build_shell():
     sl.setContentsMargins(20, 28, 20, 24)
     sl.setSpacing(0)
     brand = QHBoxLayout()
+    brand.setSpacing(12)
     logo = QLabel("ЖК")
     logo.setObjectName("logo")
     logo.setFixedSize(32, 32)
     logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    brand.addWidget(logo)
+    brand.addWidget(logo, 0, Qt.AlignmentFlag.AlignVCenter)
     names = QVBoxLayout()
-    names.setSpacing(0)
+    names.setSpacing(2)
     names.addWidget(make_label("Кабинет", "h2", False))
     names.addWidget(make_label("Жильё и показания", "muted", False))
     brand.addLayout(names)
@@ -235,6 +236,7 @@ def build_shell():
     sl.addLayout(side_role_box)
     center_button = make_button("Открыть центр", "primary", on_open_center)
     sl.addWidget(center_button)
+    sl.addSpacing(8)
     sl.addWidget(make_button("Выйти", "", on_logout))
     lay.addWidget(side)
     content = QStackedWidget()
@@ -344,6 +346,8 @@ def build_cabinet():
     row.addStretch()
     rl.addLayout(row)
     rl.addStretch()
+    left.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+    right.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
     cols.addWidget(left, 1)
     cols.addWidget(right, 1)
     lay.addLayout(cols)
@@ -738,6 +742,10 @@ def build_forecast():
     fc_chart = QChart()
     fc_chart.setBackgroundRoundness(0)
     fc_chart.legend().setAlignment(Qt.AlignmentFlag.AlignBottom)
+    fc_chart.legend().setMarkerShape(QLegend.MarkerShape.MarkerShapeFromSeries)
+    legend_font = QFont("Onest")
+    legend_font.setPixelSize(12)
+    fc_chart.legend().setFont(legend_font)
     fc_chart_view = QChartView(fc_chart)
     fc_chart_view.setRenderHint(QPainter.RenderHint.Antialiasing)
     fc_chart_view.setFrameShape(QFrame.Shape.NoFrame)
@@ -825,7 +833,7 @@ def on_forecast():
         put_text(fc_table, r, 0, item["kind"])
         if item["ok"]:
             ready += 1
-            put_text(fc_table, r, 1, str(round(item["current"], 1)) + unit)
+            put_text(fc_table, r, 1, ai.num(item["current"], 1) + unit)
             sign = ""
             if item["slope"] >= 0.005:
                 sign = "+"
@@ -942,7 +950,7 @@ def draw_forecast_chart(item):
     if has_trend:
         trend = QLineSeries()
         trend.setName("Тренд и прогноз на " + str(ai.HORIZON) + " показаний")
-        pen = QPen(QColor(COLORS["ACCENT"]))
+        pen = QPen(QColor(COLORS["MUTED"]))
         pen.setWidth(2)
         pen.setStyle(Qt.PenStyle.DashLine)
         trend.setPen(pen)
@@ -982,9 +990,16 @@ def draw_forecast_chart(item):
     axis_x.setRange(1, last_x)
     axis_x.setLabelFormat("%d")
     axis_x.setTitleText("Номер показания (справа прогноз)")
+    label_font = QFont("Onest")
+    label_font.setPixelSize(12)
+    title_font = QFont("Onest Medium")
+    title_font.setPixelSize(12)
+    axis_x.setLabelsFont(label_font)
+    axis_x.setTitleFont(title_font)
     axis_y = QValueAxis()
     axis_y.setRange(low - pad, high + pad)
     axis_y.setLabelFormat("%.1f")
+    axis_y.setLabelsFont(label_font)
     fc_chart.addAxis(axis_x, Qt.AlignmentFlag.AlignBottom)
     fc_chart.addAxis(axis_y, Qt.AlignmentFlag.AlignLeft)
     for series in series_list:

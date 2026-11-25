@@ -244,7 +244,7 @@ for r in range(c.fc_table.rowCount()):
     names.append(c.fc_table.item(r, 0).text())
 check("датчики без «да или нет»", names, ["отопление", "горячая вода", "газ", "электричество"])
 check("сообщение про мало данных пропало", c.fc_msg.text(), "")
-check("горячая вода: последнее показание", c.fc_table.item(1, 1).text(), "56.1 °C")
+check("горячая вода: последнее показание", c.fc_table.item(1, 1).text(), "56,1 °C")
 check("горячая вода: наклон", c.fc_table.item(1, 2).text(), "-0,9 °C")
 check("горячая вода: до границы нормы", c.fc_table.item(1, 3).text(), "уже вышло")
 check("горячая вода: до границы аварии", c.fc_table.item(1, 4).text(), "через 7 показ.")
