@@ -5,7 +5,7 @@ import datetime
 FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "данные")
 DEMO = os.environ.get("ZHK_DEMO") == "1"
 FILE = os.path.join(FOLDER, "демо.db" if DEMO else "кабинет.db")
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 METER_READINGS_TABLE = "CREATE TABLE IF NOT EXISTS meter_readings (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    meter_id INTEGER NOT NULL REFERENCES meters(id) ON DELETE CASCADE,\n    value REAL NOT NULL CHECK(value >= 0),\n    reading_date TEXT NOT NULL,\n    UNIQUE(meter_id, reading_date)\n);"
 
@@ -525,4 +525,7 @@ def migrate(conn):
         conn.execute("INSERT INTO home_sensor_history (home_id,kind,value,updated) "
                      "SELECT s.home_id,s.kind,s.value,s.updated FROM home_sensors s "
                      "WHERE NOT EXISTS (SELECT 1 FROM home_sensor_history h WHERE h.home_id=s.home_id AND h.kind=s.kind)")
+        duplicates = conn.execute("SELECT lower(email) FROM users GROUP BY lower(email) HAVING count(*) > 1").fetchone()
+        if duplicates is None:
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users(lower(email))")
         conn.execute("PRAGMA user_version = " + str(SCHEMA_VERSION))

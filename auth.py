@@ -1,5 +1,7 @@
 import os
 import hashlib
+import hmac
+import sqlite3
 import db
 
 ROLES = ["администратор", "диспетчер", "эксперт", "житель"]
@@ -69,6 +71,10 @@ def hash_password(password, salt):
     return raw.hex()
 
 
+def password_matches(password, row):
+    return hmac.compare_digest(hash_password(password, row["salt"]), row["hash"])
+
+
 def check_login_text(login):
     if len(login) < 3 or len(login) > 20:
         return "Логин от 3 до 20 знаков."
@@ -125,7 +131,12 @@ def register(conn, login, name, email, password, password2, role=EXPERT, commit=
     if db.find_email(conn, email) is not None:
         return None, "Эта почта уже зарегистрирована."
     salt = new_salt()
-    user_id = db.add_user(conn, login, name, email, salt, hash_password(password, salt), role, commit)
+    try:
+        user_id = db.add_user(conn, login, name, email, salt, hash_password(password, salt), role, commit)
+    except sqlite3.IntegrityError:
+        if commit:
+            conn.rollback()
+        return None, "Логин или почта уже заняты."
     return db.get_user(conn, user_id), ""
 
 
@@ -136,14 +147,14 @@ def login_user(conn, login, password):
     row = db.find_user(conn, login)
     if row is None:
         return None, "Неверный логин или пароль."
-    if hash_password(password, row["salt"]) != row["hash"]:
+    if not password_matches(password, row):
         return None, "Неверный логин или пароль."
     return row, ""
 
 
 def change_password(conn, user_id, old, new, new2):
     row = db.get_user(conn, user_id)
-    if hash_password(old, row["salt"]) != row["hash"]:
+    if not password_matches(old, row):
         return "Старый пароль неверный."
     problem = check_password_text(new)
     if problem != "":
@@ -166,7 +177,11 @@ def save_profile(conn, user_id, name, email):
     other = db.find_email(conn, email)
     if other is not None and other["id"] != user_id:
         return "Эта почта уже занята другим пользователем."
-    db.update_profile(conn, user_id, name, email)
+    try:
+        db.update_profile(conn, user_id, name, email)
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        return "Эта почта уже занята другим пользователем."
     return ""
 
 
@@ -198,5 +213,5 @@ def require_demo_password_change(conn):
     with conn:
         for login, name, email, password, role in DEMO_ACCOUNTS:
             user = db.find_user(conn,login)
-            if user is not None and hash_password(password,user["salt"]) == user["hash"]:
+            if user is not None and password_matches(password, user):
                 conn.execute("UPDATE users SET must_change_password=1 WHERE id=?", (user["id"],))

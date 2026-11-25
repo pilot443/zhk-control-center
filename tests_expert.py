@@ -1,3 +1,7 @@
+import os
+import sqlite3
+import tempfile
+
 import data
 import db
 import auth
@@ -88,6 +92,69 @@ check("права: диспетчер считает", auth.can("диспетч�
 check("права: только админ правит веса", auth.can("диспетчер", "веса"), False)
 check("страниц у эксперта", len(auth.PAGES["эксперт"]), 5)
 check("страниц у администратора", len(auth.PAGES["администратор"]), 7)
+check("сравнение хеша: верный пароль", auth.password_matches("new123", db.find_user(conn, "ivan_k")), True)
+check("сравнение хеша: неверный пароль", auth.password_matches("wrong123", db.find_user(conn, "ivan_k")), False)
+duplicate = False
+try:
+    db.add_user(conn, "dupmail", "Дубль", "IVAN2@MAIL.RU", "00", "00", "эксперт")
+except sqlite3.IntegrityError:
+    duplicate = True
+check("почта уникальна в базе", duplicate, True)
+
+
+def no_email(conn, email):
+    return None
+
+
+users_before = db.count_users(conn)
+real_find_email = db.find_email
+db.find_email = no_email
+try:
+    racer, error = auth.register(conn, "racer", "Гонщик", "ADMIN@zhk.local", "abc123", "abc123")
+    profile_error = auth.save_profile(conn, user["id"], "Иван К.", "ADMIN@zhk.local")
+finally:
+    db.find_email = real_find_email
+check("гонка при регистрации", (racer, error), (None, "Логин или почта уже заняты."))
+check("гонка при регистрации: пользователей не прибавилось", db.count_users(conn), users_before)
+check("профиль: гонка почты", profile_error, "Эта почта уже занята другим пользователем.")
+check("профиль: почта не изменилась", db.get_user(conn, user["id"])["email"], "ivan2@mail.ru")
+check("после гонки нет открытой транзакции", conn.in_transaction, False)
+
+index_query = "SELECT name FROM sqlite_master WHERE type='index' AND name='users_email_unique'"
+folder = tempfile.mkdtemp()
+path = os.path.join(folder, "старая.db")
+db.connect(path).close()
+raw = sqlite3.connect(path)
+raw.execute("DROP INDEX users_email_unique")
+raw.execute("PRAGMA user_version = 1")
+raw.commit()
+raw.close()
+old = db.connect(path)
+check("миграция: старая база получает индекс", old.execute(index_query).fetchone() is not None, True)
+check("миграция: версия схемы обновлена", old.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
+old.close()
+os.remove(path)
+
+db.connect(path).close()
+raw = sqlite3.connect(path)
+raw.execute("DROP INDEX users_email_unique")
+for login, email in (("dup1", "a@b.kz"), ("dup2", "A@B.KZ")):
+    raw.execute("INSERT INTO users (login, name, email, salt, hash, role, created) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (login, "Дубль", email, "00", "00", "житель", "2026-01-01 00:00:00"))
+raw.execute("PRAGMA user_version = 1")
+raw.commit()
+raw.close()
+dup_conn = None
+try:
+    dup_conn = db.connect(path)
+except sqlite3.Error:
+    pass
+check("миграция: дубли почты не ломают открытие", dup_conn is not None, True)
+if dup_conn is not None:
+    check("миграция: при дублях индекс не создаётся", dup_conn.execute(index_query).fetchone(), None)
+    dup_conn.close()
+os.remove(path)
+os.rmdir(folder)
 
 print()
 print("Правила «ЕСЛИ-ТО»")
