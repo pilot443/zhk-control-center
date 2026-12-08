@@ -139,6 +139,12 @@ for r in range(em.sensor_table.rowCount()):
 em.set_fault()
 pump()
 check("уведомление про неисправность", ce.toast_title.text(), "Датчик неисправен")
+check("второй текст в уведомлении не обрезан", ce.toast_text.width() >= ce.toast_text.sizeHint().width(), True)
+ce.window.resize(1100, 680)
+pump()
+check("после уменьшения окна уведомление внутри", ce.window.rect().contains(ce.toast.geometry()), True)
+ce.window.resize(1440, 900)
+pump()
 check("в очереди обращение с техником КИПиА", any(x.endswith(data.TECHNICIAN) for x in texts(ce.queue_table, 8)), True)
 for r in range(em.sensor_table.rowCount()):
     if em.sensor_table.item(r, 0).text() == "отопление":

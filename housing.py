@@ -196,6 +196,10 @@ def local_advice(view):
     for item in view["sensors"]:
         if item["status"] == "авария":
             lines.append(item["kind"] + ": аварийное показание. Обратитесь в службу «" + item["service"] + "».")
+        elif item["status"] == "внимание":
+            lines.append(item["kind"] + ": показание вышло за норму. Проверьте датчик, при повторе обратитесь в службу «" + item["service"] + "».")
+        elif item["status"] == "неисправен":
+            lines.append(item["kind"] + ": показание невозможно для этого датчика. Проверьте датчик и введите значение заново.")
     if view["status"] == "авария":
         lines.append("Заявка диспетчеру не заменяет обращение в аварийную службу.")
     if not view["sensors"]:

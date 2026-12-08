@@ -66,6 +66,12 @@ with tempfile.TemporaryDirectory(prefix="resident-") as folder:
     report = housing.report(c.conn, user["id"], home1)
     check("авария не скрыта за расходом", report["status"] == "авария")
     check("пустой дом не объявляется исправным", housing.report(c.conn, other["id"], home2)["status"] == "нет данных датчиков")
+    attention = {"warnings": [], "sensors": [{"kind": "отопление", "status": "внимание", "service": "Теплосеть"}], "status": "внимание"}
+    check("совет называет датчик в состоянии внимание", any("отопление" in line and "Теплосеть" in line for line in housing.local_advice(attention)))
+    broken = {"warnings": [], "sensors": [{"kind": "газ", "status": "неисправен", "service": "Газовая служба"}], "status": "внимание"}
+    check("совет называет неисправный датчик", any("газ" in line for line in housing.local_advice(broken)))
+    normal = {"warnings": [], "sensors": [{"kind": "газ", "status": "норма", "service": "Газовая служба"}], "status": "норма"}
+    check("при норме совет без замечаний", housing.local_advice(normal) == ["В последних введённых показаниях отклонений нет."])
     home3, error = housing.add_home(c.conn, user["id"], house)
     check("у одного пользователя несколько объектов", not error and len(db.homes_of(c.conn, user["id"])) == 2)
     check("данные разных объектов раздельны", not housing.report(c.conn, user["id"], home3)["readings"])

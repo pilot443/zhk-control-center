@@ -148,7 +148,7 @@ def show_toast(title, text):
     toast_text.ensurePolished()
     toast_button.ensurePolished()
     toast.adjustSize()
-    toast.move(window.width() - toast.width() - 28, window.height() - toast.height() - 28)
+    window.arrange_toast()
     toast.show()
     toast.raise_()
     toast_timer.start(8000)
@@ -1033,6 +1033,7 @@ def build_toast():
     toast_button = make_button("Открыть", "lemon", open_queue)
     lay.addWidget(toast_button)
     toast.hide()
+    window.toast_box = toast
     toast_timer = QTimer()
     toast_timer.setSingleShot(True)
     toast_timer.timeout.connect(hide_toast)
@@ -1096,9 +1097,15 @@ class StaffWindow(QMainWindow):
                          else QBoxLayout.Direction.TopToBottom)
             self.panel_layout.setDirection(direction)
 
+    def arrange_toast(self):
+        if hasattr(self, "toast_box"):
+            box = self.toast_box
+            box.move(self.width() - box.width() - 28, self.height() - box.height() - 28)
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.arrange_panel()
+        self.arrange_toast()
 
     def closeEvent(self,event):
         global window, session_conn, session_actor, return_window
