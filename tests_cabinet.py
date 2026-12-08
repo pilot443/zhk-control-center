@@ -5,6 +5,8 @@ import tempfile
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from PySide6.QtWidgets import QToolButton
+
 import db
 import cabinet_app as c
 
@@ -266,6 +268,28 @@ login("expert1", "expert1")
 c.go_page("прогноз")
 check("эксперт тоже видит прогноз", c.content.currentWidget() is c.holders["прогноз"], True)
 c.on_logout()
+
+print()
+print("Глазик у пароля")
+eyes = 0
+for field in [c.password_field, c.reg_pass, c.reg_pass2, c.pw_old, c.pw_new, c.pw_new2, c.resident_ui.ai_key]:
+    eyes += len(field.findChildren(QToolButton, "eye"))
+check("глазик есть у всех семи полей", eyes, 7)
+check("у обычного поля глазика нет", len(c.login_field.findChildren(QToolButton, "eye")), 0)
+eye = c.password_field.findChildren(QToolButton, "eye")[0]
+c.password_field.setText("secret123")
+check("пароль скрыт", c.password_field.echoMode().name, "Password")
+eye.click()
+check("глазик показал пароль", c.password_field.echoMode().name, "Normal")
+eye.click()
+check("второе нажатие скрыло пароль", c.password_field.echoMode().name, "Password")
+eye.click()
+c.password_field.setText("")
+check("после очистки поле снова скрыто", c.password_field.echoMode().name, "Password")
+login("expert1", "expert1")
+c.pw_old.setText("abc123")
+c.on_logout()
+check("при выходе поле старого пароля очищено", c.pw_old.text(), "")
 
 print()
 print("Итого: верно " + str(passed) + ", ошибок " + str(failed))

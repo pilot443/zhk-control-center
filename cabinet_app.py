@@ -193,6 +193,8 @@ def on_logout():
     close_center()
     user = None
     current_view = None
+    for field in [pw_old, pw_new, pw_new2]:
+        field.setText("")
     set_message(login_info, "")
     go_login()
 

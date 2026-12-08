@@ -1,12 +1,14 @@
 import os
 import sys
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFontDatabase, QFont, QAction, QKeySequence
+from PySide6.QtCore import Qt, QSize
+from PySide6.QtGui import QFontDatabase, QFont, QAction, QKeySequence, QIcon
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QFrame, QMessageBox,
-                               QScrollArea, QSizePolicy)
+                               QScrollArea, QSizePolicy, QToolButton)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+EYE = os.path.join(HERE, "значки", "eye.svg")
+EYE_OFF = os.path.join(HERE, "значки", "eye-off.svg")
 
 COLORS = {
     "CANVAS": "#F3F4EF", "SURFACE": "#FFFFFF", "SURFACE_2": "#EEEFE9", "BORDER": "#E5E6DF",
@@ -39,6 +41,7 @@ QLabel#chip[level="3"] { background: %(WARN_BG)s; color: %(WARN_TEXT)s; }
 QLabel#chip[level="ok"] { background: %(GREEN_BG)s; color: %(GREEN)s; }
 QLineEdit { background: %(SURFACE)s; border: 1px solid %(BORDER_STRONG)s; border-radius: 12px; padding: 0 14px; min-height: 42px; lineedit-password-character: 8226; }
 QLineEdit:focus { border: 2px solid %(ACCENT)s; }
+QToolButton#eye { background: transparent; border: none; padding: 2px; }
 QPushButton { background: %(SURFACE)s; border: 1px solid %(BORDER_STRONG)s; border-radius: 14px; min-height: 42px; padding: 0 20px; font-family: "Onest SemiBold"; }
 QPushButton:hover { background: %(SURFACE_2)s; }
 QPushButton:disabled { color: %(FAINT)s; background: %(SURFACE_2)s; border: 1px solid %(BORDER)s; }
@@ -126,7 +129,43 @@ def make_field(placeholder, password=False):
     field.setPlaceholderText(placeholder)
     if password:
         field.setEchoMode(QLineEdit.EchoMode.Password)
+        add_eye(field)
     return field
+
+
+def add_eye(field):
+    eye = QToolButton(field)
+    eye.setObjectName("eye")
+    eye.setIcon(QIcon(EYE))
+    eye.setIconSize(QSize(20, 20))
+    eye.setToolTip("Показать пароль")
+    eye.setCursor(Qt.CursorShape.PointingHandCursor)
+    eye.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    lay = QHBoxLayout(field)
+    lay.setContentsMargins(0, 0, 10, 0)
+    lay.addStretch()
+    lay.addWidget(eye)
+    field.setTextMargins(0, 0, 28, 0)
+
+    def show_password(visible):
+        if visible:
+            field.setEchoMode(QLineEdit.EchoMode.Normal)
+            eye.setIcon(QIcon(EYE_OFF))
+            eye.setToolTip("Скрыть пароль")
+        else:
+            field.setEchoMode(QLineEdit.EchoMode.Password)
+            eye.setIcon(QIcon(EYE))
+            eye.setToolTip("Показать пароль")
+
+    def switch():
+        show_password(field.echoMode() == QLineEdit.EchoMode.Password)
+
+    def hide_when_empty(text):
+        if text == "":
+            show_password(False)
+
+    eye.clicked.connect(switch)
+    field.textChanged.connect(hide_when_empty)
 
 
 def with_caption(caption, widget):
