@@ -46,10 +46,11 @@ def new_id(items):
     return biggest + 1
 
 
-def find_open(tickets, obj_id, category):
+def find_open(tickets, obj_id, category, source=""):
     for t in tickets:
         if t["object"] == obj_id and t["category"] == category and t["status"] in OPEN:
-            return t
+            if source == "" or t["source"] == source:
+                return t
     return None
 
 

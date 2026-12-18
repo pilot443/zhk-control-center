@@ -40,6 +40,9 @@ check("слово «высокая»", experts.concordance_word(0.8), "высо�
 check("слово «средняя»", experts.concordance_word(0.44), "средняя")
 check("слово «низкая»", experts.concordance_word(0.2), "низкая")
 
+check("балл ровно на пороге не теряет хвост", experts.weighted([2, 13 / 3, 29 / 3, 16 / 3], [0.35, 0.25, 0.25, 0.15]), 5)
+check("балл ровно на пороге 6", experts.weighted([2, 19 / 3, 29 / 3, 26 / 3], [0.35, 0.25, 0.25, 0.15]), 6)
+
 print()
 print("Вход, регистрация, роли")
 conn = db.connect(":memory:")
@@ -203,6 +206,8 @@ d = rules.apply_rules(facts(index=45, score=4.5))
 check("R8 центр и эксперты не совпали", "R8" in codes(d), True)
 d = rules.apply_rules(facts(close=[("Другой дом", 6)]))
 check("R9 почти равные баллы", "R9" in codes(d), True)
+check("R9 не обещает порядок, которого нет в очереди", [r["then"] for r in d["fired"] if r["code"] == "R9"],
+      ["баллы почти равны у объекта «Другой дом», перед выбором сравните у них оценку безопасности"])
 d = rules.apply_rules(facts(forecast_level=3, forecast_kind="газ"))
 check("R10 прогноз ИИ: высокий риск", "R10" in codes(d), True)
 check("R10 даёт уровень «На этой неделе»", d["level"], 3)

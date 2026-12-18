@@ -702,12 +702,15 @@ def on_save_csv():
     path, chosen = QFileDialog.getSaveFileName(window, "Сохранить результаты", "результаты-расчёт-" + str(current_view["calc"]["id"]) + ".csv", "Таблица CSV (*.csv)")
     if path == "":
         return
-    f = open(path, "w", encoding="utf-8-sig")
-    f.write("Очередь работ;Объект;Балл экспертов;Место по баллу;Рекомендация\n")
-    for item in current_view["items"]:
-        res = item["result"]
-        f.write(str(res["place"]) + ";" + checks.safe_cell(res["alt_name"]) + ";" + fmt(res["score"], 2) + ";" + str(res["rank"]) + ";" + checks.safe_cell(res["recommendation"]) + "\n")
-    f.close()
+    try:
+        with open(path, "w", encoding="utf-8-sig") as f:
+            f.write("Очередь работ;Объект;Балл экспертов;Место по баллу;Рекомендация\n")
+            for item in current_view["items"]:
+                res = item["result"]
+                f.write(str(res["place"]) + ";" + checks.safe_cell(res["alt_name"]) + ";" + fmt(res["score"], 2) + ";" + str(res["rank"]) + ";" + checks.safe_cell(res["recommendation"]) + "\n")
+    except OSError:
+        set_message(res_msg, "Файл не сохранён: закройте его в другой программе или выберите другую папку.")
+        return
     set_message(res_msg, "Результаты сохранены в файл " + path, True)
 
 
@@ -806,6 +809,8 @@ def steps_cell(item, steps):
     if not item["ok"] or item["r2"] is None or steps is None:
         return "нет"
     if steps == 0:
+        if item["current"] == item["warning_limit"]:
+            return "на границе"
         return "уже вышло"
     if steps > 99:
         return "очень нескоро"

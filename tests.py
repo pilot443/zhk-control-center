@@ -1,4 +1,5 @@
 import os
+import tempfile
 import data
 import sensors
 import people
@@ -125,6 +126,22 @@ check("опасность выросла до 5", fault["danger"], 5)
 check("статус объекта авария", sensors.object_status(first), "авария")
 
 print()
+print("Жалоба жителя уже открыта, а потом авария того же датчика")
+objects = data.start_objects()
+tickets = data.start_tickets()
+center.handle_event("оценка;4;1;газ;3;пахнет газом в подъезде\n", objects, tickets)
+complaint = people.find_open(tickets, 4, "газ")
+check("жалоба лежит у поддержки", complaint["status"], "новое")
+center.handle_event("датчик;4;газ;25\n", objects, tickets)
+alarm = people.find_open(tickets, 4, "газ", "датчик")
+check("авария всё равно попала в очередь", alarm in center.center_queue(tickets), True)
+check("служба по аварии назначена", alarm["service"], "Газовая служба")
+check("жалоба жителя не пропала", (complaint["source"], complaint["text"]), ("житель", "пахнет газом в подъезде"))
+before = len(tickets)
+center.handle_event("датчик;4;газ;25\n", objects, tickets)
+check("вторая тревога не плодит обращения", len(tickets), before)
+
+print()
 print("Зависший датчик (идея из варианта Влада)")
 objects = data.start_objects()
 tickets = data.start_tickets()
@@ -169,7 +186,7 @@ check("опасность протечки 4", people.find_open(tickets, 4, "п�
 
 print()
 print("Сохранение в файл (идея из варианта Влада)")
-storage.FILE = os.path.join(storage.FOLDER, "тест.db")
+storage.FILE = os.path.join(tempfile.mkdtemp(prefix="core_"), "тест.db")
 storage.save(objects, tickets, 7)
 state = storage.load()
 check("день сохранён", state["day"], 7)

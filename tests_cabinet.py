@@ -8,6 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from PySide6.QtWidgets import QToolButton
 
 import db
+import storage
 import cabinet_app as c
 
 passed = 0
@@ -43,6 +44,8 @@ def shown(widget):
 
 
 folder = tempfile.mkdtemp(prefix="cab_")
+storage.FOLDER = folder
+storage.FILE = os.path.join(folder, "center.db")
 window = c.start(os.path.join(folder, "test.db"), demo=True)
 window.show()
 c.ask = lambda title, text: True

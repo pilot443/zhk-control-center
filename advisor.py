@@ -219,7 +219,7 @@ def calculate(conn, author_id, objects=None, tickets=None):
         if found is not None:
             facts["forecast_level"], facts["forecast_kind"] = ai.object_risk(found)
         for ib in range(len(alts)):
-            if ib != ia and abs(round(totals[ia], 6) - round(totals[ib], 6)) < 0.3:
+            if ib != ia and round(abs(totals[ia] - totals[ib]), 6) < 0.3:
                 facts["close"].append((alts[ib]["name"], averages[ib][i_safety]))
         snapshots[str(alts[ia]["id"])] = facts
         decision = rules.apply_rules(facts)

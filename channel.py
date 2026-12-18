@@ -58,6 +58,9 @@ def stop(path):
 
 
 def is_alive(path):
+    if not os.path.exists(path):
+        last_seen.pop(path, None)
+        return False
     lines = read_lines(path)
     if len(lines) > 0:
         last_seen[path] = float(lines[0])

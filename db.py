@@ -290,6 +290,11 @@ def list_alternatives(conn):
     return conn.execute("SELECT * FROM alternatives ORDER BY id").fetchall()
 
 
+def drop_alternative(conn, alt_id):
+    conn.execute("DELETE FROM alternatives WHERE id = ?", (alt_id,))
+    conn.commit()
+
+
 def save_score(conn, expert_id, alt_id, crit_id, value, demo=0):
     conn.execute("INSERT OR REPLACE INTO scores (expert_id, alt_id, crit_id, value, demo, updated) VALUES (?, ?, ?, ?, ?, ?)",
                  (expert_id, alt_id, crit_id, value, demo, now()))

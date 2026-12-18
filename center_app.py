@@ -11,6 +11,7 @@ import channel
 import checks
 import storage
 import auth
+import db
 import request_ui
 from qt_ui import (make_app, make_label, make_button, make_card, make_field, with_caption, make_page, scrolled,
                    make_table, make_chip, set_message, fill_table, selected_id, make_kpi, set_kpi, add_action,
@@ -377,11 +378,14 @@ def save_report():
     path, chosen = QFileDialog.getSaveFileName(window, "Сохранить отчёт", "отчёт-день-" + str(day) + ".csv", "Таблица CSV (*.csv)")
     if path == "":
         return
-    f = open(path, "w", encoding="utf-8-sig")
-    f.write("Показатель;Значение\n")
-    for row in report_rows(center.calculate_statistics(objects, tickets)):
-        f.write(str(row[0]) + ";" + checks.safe_cell(row[1]) + "\n")
-    f.close()
+    try:
+        with open(path, "w", encoding="utf-8-sig") as f:
+            f.write("Показатель;Значение\n")
+            for row in report_rows(center.calculate_statistics(objects, tickets)):
+                f.write(str(row[0]) + ";" + checks.safe_cell(row[1]) + "\n")
+    except OSError:
+        show_message("Отчёт не сохранён", "Закройте файл в другой программе или выберите другую папку.")
+        return
     add_log("отчёт сохранён в файл " + path)
 
 
@@ -548,6 +552,10 @@ def reset_all():
     global objects, tickets, day
     if not ask("Начать с начала", "Вернуть начальные объекты и обращения? Сохранённые данные пропадут.", "Сбросить"):
         return
+    original = [(obj["id"], obj["name"], obj["address"]) for obj in data.start_objects()]
+    for obj in objects:
+        if (obj["id"], obj["name"], obj["address"]) not in original:
+            db.drop_alternative(session_conn, obj["id"])
     storage.erase()
     objects = data.start_objects()
     tickets = data.start_tickets()
@@ -736,6 +744,7 @@ def delete_object(obj_id):
     for i in range(len(tickets) - 1, -1, -1):
         if tickets[i]["object"] == obj_id:
             del tickets[i]
+    db.drop_alternative(session_conn, obj_id)
     channel.send(channel.COMMANDS, "удалён;" + str(obj_id))
     add_log("удалён объект " + obj["name"])
     refresh_all()
@@ -1044,7 +1053,7 @@ def on_quit():
 
 
 def start(conn=None, actor_id=None, cabinet_window=None, *, open_forecast=None):
-    global window, log_table, poll_timer, session_conn, session_actor, request_revision, return_window
+    global window, log_table, poll_timer, session_conn, session_actor, request_revision, return_window, done
     if conn is None or not auth.allowed(conn,actor_id,"центр"):
         return None
     app = make_app()
@@ -1064,6 +1073,7 @@ def start(conn=None, actor_id=None, cabinet_window=None, *, open_forecast=None):
     build_toast()
     app.aboutToQuit.connect(on_quit)
     channel.clear(channel.INBOX)
+    done = 0
     channel.restart_commands()
     channel.beat(channel.CENTER_PULSE)
     if restored:

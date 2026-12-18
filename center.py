@@ -118,12 +118,11 @@ def check_sensor(obj, tickets, kind):
             text = "датчик неисправен: показание " + sensors.value_text(kind, value) + " невозможно"
         danger = 1
         service = TECHNICIAN
-    ticket = people.find_open(tickets, obj["id"], kind)
+    ticket = people.find_open(tickets, obj["id"], kind, "датчик")
     if ticket is not None:
-        if ticket["source"] == "датчик":
-            ticket["text"] = text
-            ticket["danger"] = danger
-            ticket["service"] = service
+        ticket["text"] = text
+        ticket["danger"] = danger
+        ticket["service"] = service
         return None
     return people.new_ticket(tickets, obj["id"], "датчик", kind, text, 5, "в центре", danger, service)
 

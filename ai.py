@@ -156,7 +156,10 @@ def forecast(kind, values):
         elif warning_limit is None:
             text = text + "Значение уходит от границ нормы, это не опасно. "
         elif to_warning == 0:
-            text = text + "Значение уже за границей нормы (" + num(warning_limit) + unit + "). "
+            where = "уже за границей"
+            if status == "норма":
+                where = "на самой границе"
+            text = text + "Значение " + where + " нормы (" + num(warning_limit) + unit + "). "
             if alarm_limit is not None:
                 text = text + "Граница аварии (" + num(alarm_limit) + unit + ") " + reach_text(to_alarm) + ". "
         else:

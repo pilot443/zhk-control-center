@@ -67,7 +67,7 @@ def rule_close(f):
         names = ""
         for item in f["close"]:
             names = names + "«" + item[0] + "» "
-        return "баллы почти равны у объекта " + names.strip() + ", первым делать тот, где выше оценка безопасности"
+        return "баллы почти равны у объекта " + names.strip() + ", перед выбором сравните у них оценку безопасности"
     return ""
 
 

@@ -10,7 +10,7 @@ def weighted(values, weights):
     total = 0
     for i in range(len(values)):
         total = total + values[i] * weights[i]
-    return total / sum(weights)
+    return round(total / sum(weights), 9)
 
 
 def spread(values):
