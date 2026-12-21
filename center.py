@@ -13,7 +13,7 @@ def priority(ticket):
 
 
 def center_queue(tickets):
-    active = people.tickets_with_status(tickets, {"в центре", "в работе"})
+    active = people.tickets_with_status(tickets, {"в центре", "в работе", "на проверке"})
     return sorted(active, key=priority, reverse=True)
 
 
@@ -100,6 +100,21 @@ def rating(objects, tickets):
     for obj in objects:
         obj["index"] = object_index(obj, tickets)
     return sorted(objects, key=rating_key, reverse=True)
+
+
+def advice_facts(obj, ticket):
+    scales = {1: "квартира", 3: "подъезд", 5: "весь дом"}
+    facts = {"тип_объекта": obj["kind"] if obj else "неизвестно", "категория": ticket["category"], "источник": ticket["source"],
+             "статус": ticket["status"], "опасность_от_1_до_5": ticket["danger"],
+             "масштаб": scales.get(ticket["scale"], str(ticket["scale"])), "дней_ждёт": ticket["days"],
+             "служба": ticket["service"] or "не назначена", "описание": ticket["text"]}
+    kind = ticket["category"]
+    if obj is not None and kind in obj["sensors"]:
+        facts["показание_датчика"] = sensors.value_text(kind, obj["sensors"][kind])
+        facts["норма"] = sensors.norm_text(kind)
+        facts["состояние_датчика"] = sensors.status_of(obj, kind)
+        facts["последние_показания"] = obj.get("history", {}).get(kind, [])[-STUCK_COUNT:]
+    return facts
 
 
 def check_sensor(obj, tickets, kind):
@@ -196,6 +211,14 @@ def take(ticket):
     ticket["status"] = "в работе"
 
 
+def wait_review(ticket):
+    ticket["status"] = "на проверке"
+
+
+def send_back(ticket):
+    ticket["status"] = "в работе"
+
+
 def solve(ticket, objects):
     ticket["status"] = "решено"
     if ticket["source"] == "датчик":
@@ -241,13 +264,13 @@ def calculate_statistics(objects, tickets):
             stats["new"] += 1
         elif t["status"] == "в центре":
             stats["center"] += 1
-        elif t["status"] == "в работе":
+        elif t["status"] in {"в работе", "на проверке"}:
             stats["work"] += 1
         elif t["status"] == "решено":
             stats["solved"] += 1
         else:
             stats["closed"] += 1
-        if t["status"] in {"в центре", "в работе"}:
+        if t["status"] in {"в центре", "в работе", "на проверке"}:
             stats["priority_sum"] += priority(t)
     if len(objects) > 0:
         stats["index_avg"] = stats["index_sum"] / len(objects)

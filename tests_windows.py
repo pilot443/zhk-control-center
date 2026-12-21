@@ -1,6 +1,7 @@
 import os
 import sys
 import tempfile
+from types import SimpleNamespace
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -9,6 +10,8 @@ import channel
 import storage
 import data
 import people
+import journal
+import repair
 
 folder = tempfile.mkdtemp(prefix="win_")
 channel.FOLDER = os.path.join(folder, "обмен")
@@ -18,10 +21,13 @@ channel.CENTER_PULSE = os.path.join(channel.FOLDER, "пульс-центр.txt")
 channel.EMULATOR_PULSE = os.path.join(channel.FOLDER, "пульс-эмулятор.txt")
 storage.FOLDER = os.path.join(folder, "данные")
 storage.FILE = os.path.join(storage.FOLDER, "кабинет.db")
+journal.FILE = os.path.join(folder, "журнал.txt")
 
 import center_app as ce
 import emulator_app as em
+import review_ui
 from PySide6.QtCore import QTimer
+from PySide6.QtGui import QImage, QColor
 
 passed = 0
 failed = 0
@@ -72,7 +78,7 @@ check("центр открылся", center_window is not None, True)
 check("файл пульса центра создан", os.path.exists(channel.CENTER_PULSE), True)
 check("в меню Файл, Объекты, Справка", [a.text() for a in center_window.menuBar().actions()], ["Файл", "Объекты", "Справка"])
 file_actions = [a.text() for a in center_window.menuBar().actions()[0].menu().actions()]
-check("в меню Файл есть кабинет", "Кабинет и экспертная оценка" in file_actions, True)
+check("в меню Файл есть экспертиза и окно мастера", ("Экспертиза и расчёт" in file_actions, "Окно мастера (новый вход)" in file_actions), (True, True))
 check("восемь разделов слева", ce.nav.count(), 8)
 check("пять объектов на панели", ce.panel_table.rowCount(), 5)
 check("состояние сети проверено перед показом", ce.info_check.text().startswith("Проверено:"), True)
@@ -116,7 +122,8 @@ check("первое в очереди газ у БЦ Восток", (ce.queue_ta
 check("показано уведомление", ce.toast.isVisibleTo(ce.window), True)
 check("заголовок уведомления", ce.toast_title.text(), "Новая авария")
 check("уровень объекта «критично»", ce.panel_table.cellWidget(3, 4).findChild(ce.QLabel).text(), "критично")
-check("в журнале запись про датчик", ce.log_table.item(0, 2).text().startswith("БЦ Восток, газ"), True)
+check("в журнале запись про датчик", ce.log_table.item(0, 3).text().startswith("БЦ Восток, газ"), True)
+check("в журнале видно, кто это сделал", ce.log_table.item(0, 2).text(), "датчик (эмулятор)")
 ce.queue_table.selectRow(0)
 ce.take_ticket()
 pump()
@@ -124,12 +131,82 @@ check("центр взял в работу", ce.queue_table.cellWidget(0, 7).fin
 check("эмулятор получил ответ со службой", em.answers_table.item(0, 1).text().endswith("Газовая служба"), True)
 ce.take_ticket()
 check("повторно «в работе» предупреждение", messages[-1], "Уже в работе")
-ce.solve_ticket()
+ce.review_ticket()
+check("без отчёта мастера решить нельзя", messages[-1], "Отчёта пока нет")
+photos = []
+for name, color in (("до.png", "red"), ("после.png", "green")):
+    image = QImage(64, 48, QImage.Format.Format_RGB32)
+    image.fill(QColor(color))
+    photos.append(os.path.join(folder, name))
+    image.save(photos[-1])
+master = db.find_user(access, "master")["id"]
+ticket = ce.selected_queue_ticket()
+check("мастер отправил фото до и после", repair.send_report(access, master, ticket, "заменили кран", [photos[0]], [photos[1]]), "")
+pump()
+check("обращение ждёт проверки", ce.queue_table.cellWidget(0, 7).findChild(ce.QLabel).text(), "на проверке")
+check("уведомление об отчёте", ce.toast_title.text(), "Мастер прислал отчёт")
+check("эмулятор узнал о проверке", em.answers_table.item(0, 1).text().endswith("на проверке"), True)
+ce.take_ticket()
+check("пока отчёт не проверен, взять в работу нельзя", messages[-1], "Ждёт проверки")
+check("в журнале отчёт записан на мастера", journal.read_last(1, ["ремонт"])[0]["who"], "Мастер (master)")
+
+
+def return_in_dialog():
+    check("в окне проверки видны оба фото", [review_ui.file_lists[s].count() for s in ("до", "после")], [1, 1])
+    review_ui.send_back()
+    check("вернуть без причины нельзя", review_ui.dialog.isVisible(), True)
+    review_ui.reason_field.setText("не видно крана")
+    review_ui.send_back()
+
+
+QTimer.singleShot(0, return_in_dialog)
+ce.review_ticket()
+check("отчёт вернули, обращение снова в работе", ticket["status"], "в работе")
+check("авария не снята, пока работу не приняли", ce.kpi_alarm[1].text(), "1")
+repair.send_report(access, master, ticket, "сняли крупнее", [photos[0]], [photos[1]])
+pump()
+QTimer.singleShot(0, review_ui.accept)
+ce.review_ticket()
 pump()
 pump()
+check("после приёмки обращение решено", ticket["status"], "решено")
 check("авария ушла после ремонта", ce.kpi_alarm[1].text(), "0")
 check("эмулятор сообщил о ремонте", any("бригада починила" in x["text"] for x in em.answers), True)
 check("плитка снова не красная", ce.kpi_alarm[0].property("alert"), "false")
+
+print()
+print("Совет DeepSeek в очереди")
+ce.show_page("Очередь проблем")
+ce.queue_table.selectRow(0)
+real_key, real_post, real_read = ce.ai_api.get_api_key, ce.ai_api.post_json, ce.ai_api.read_explanation
+ce.ai_api.get_api_key = lambda value="": ""
+ce.ask_advice()
+check("без ключа видна подсказка, а не тишина", ce.advice_text.text().startswith("Укажите ключ"), True)
+sent = []
+fake = SimpleNamespace(deleteLater=lambda: None, abort=lambda: None)
+ce.ai_api.get_api_key = lambda value="": "test-only"
+ce.ai_api.post_json = lambda manager, payload, key, timeout: (sent.append(payload) or fake, "")
+ce.ask_advice()
+check("запрос отправлен, в нём нет названия объекта и адреса",
+      (len(sent), any(word in str(sent[0]) for word in ("Северный", "Зелёный", "Садовая", "Учебная"))), (1, False))
+check("пока ответа нет, так и написано", ce.advice_text.text(), "Запрашиваем совет…")
+ce.ask_advice()
+check("второй запрос поверх первого не уходит", len(sent), 1)
+good = '{"summary": "Вода остывает на подаче.", "steps": ["Проверьте температуру на вводе.", "Сообщите жителям срок."]}'
+ce.ai_api.read_explanation = lambda reply: (good, "")
+ce.on_advice_finished(fake)
+check("совет показан по шагам", ("Вода остывает на подаче." in ce.advice_text.text(), "2. Сообщите жителям срок." in ce.advice_text.text()), (True, True))
+ce.ask_advice()
+ce.ai_api.read_explanation = lambda reply: ("не json", "")
+ce.on_advice_finished(fake)
+check("кривой ответ не выдаётся за совет", ce.advice_text.text().startswith("Ответ ИИ не прошёл проверку"), True)
+ce.ask_advice()
+ce.queue_table.selectRow(1)
+check("выбрали другое обращение: старый совет убран", (ce.advice_card.isHidden(), ce.advice_reply), (True, None))
+ce.ai_api.read_explanation = lambda reply: (good, "")
+ce.on_advice_finished(fake)
+check("опоздавший ответ не появляется у чужого обращения", ce.advice_card.isHidden(), True)
+ce.ai_api.get_api_key, ce.ai_api.post_json, ce.ai_api.read_explanation = real_key, real_post, real_read
 
 print()
 print("Неисправный и зависший датчик")
@@ -271,6 +348,7 @@ access.commit()
 ce.delete_selected()
 check("объект удалён", len(ce.objects), 5)
 check("оценки экспертов по удалённому объекту стёрты", db.count_scores(access, actor), 0)
+check("принятые отчёты других объектов целы", repair.latest_of(access, ticket["id"])["status"], "принят")
 pump()
 check("эмулятор убрал объект", em.sensor_box.count(), 5)
 ce.objects_table.clearSelection()
@@ -315,6 +393,7 @@ db.save_score(access, actor, ce.objects[1]["id"], crit, 7)
 access.commit()
 ce.reset_all()
 check("после сброса оценки изменённого объекта стёрты, остальные целы", db.count_scores(access, actor), 1)
+check("после сброса отчёты о ремонте стёрты", repair.latest_of(access, ticket["id"]), None)
 check("сброс вернул день 1", ce.day, 1)
 check("после сброса записано начальное состояние", storage.load()["day"], 1)
 pump()

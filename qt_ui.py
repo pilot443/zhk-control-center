@@ -53,7 +53,7 @@ QPushButton#soft:hover { background: #EFD9D7; }
 QPushButton#ghost { background: transparent; border: none; color: %(MUTED)s; }
 QPushButton#primary, QPushButton#soft, QPushButton#ghost { min-height: 44px; }
 QListWidget#nav { background: transparent; border: none; outline: 0; }
-QListWidget#nav::item { height: 40px; padding-left: 14px; border-radius: 12px; margin-bottom: 4px; }
+QListWidget#nav::item { height: 40px; padding-left: 14px; border-radius: 12px; margin-bottom: 1px; }
 QListWidget#nav::item:hover { background: %(SURFACE_2)s; }
 QListWidget#nav::item:selected { background: %(ACCENT_CONTAINER)s; color: %(ACCENT)s; }
 QTableWidget { background: %(SURFACE)s; border: none; outline: 0; selection-background-color: %(CANVAS)s; selection-color: %(TEXT)s; }
@@ -89,6 +89,9 @@ QPushButton#lemon { background: %(LEMON)s; color: %(DARK)s; border: none; min-he
 QPushButton#rate { background: %(SURFACE_2)s; border: 2px solid %(SURFACE_2)s; border-radius: 12px; padding: 0; }
 QPushButton#rate:checked { background: %(ACCENT_CONTAINER)s; border: 2px solid %(ACCENT)s; color: %(ACCENT)s; }
 QCheckBox { spacing: 8px; }
+QLabel#preview { background: %(SURFACE_2)s; border-radius: 12px; color: %(MUTED)s; }
+QPlainTextEdit, QListWidget#files { border: 1px solid %(BORDER)s; border-radius: 12px; padding: 6px; }
+QListWidget#files::item:selected { background: %(ACCENT_CONTAINER)s; color: %(ACCENT)s; }
 QLabel#status { color: %(MUTED)s; padding-right: 16px; }
 QLabel#status[good="true"] { color: %(GREEN)s; }
 """
@@ -210,6 +213,10 @@ def make_table(headers, widths, header=True, row_height=52):
     table.verticalHeader().setDefaultSectionSize(row_height)
     table.horizontalHeader().setVisible(header)
     table.ids = []
+    table.header_labels = list(headers)
+    table.sort_state = None
+    table.last_rows = []
+    table.last_empty = ""
     table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
     table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
     table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -320,7 +327,7 @@ def load_fonts():
 
 
 CHIP_LEVELS = {"авария": "4", "критично": "4", "новое": "4", "внимание": "3", "есть замечания": "3", "плохо": "3",
-               "в работе": "3", "неисправен": "fault"}
+               "в работе": "3", "на проверке": "3", "неисправен": "fault"}
 
 
 def chip_level(text):
@@ -334,7 +341,52 @@ def selected_id(table):
     return None
 
 
+def sort_value(cell):
+    text = cell[1] if isinstance(cell, tuple) else str(cell)
+    number = ""
+    for ch in text.replace(",", ".").strip():
+        if ch.isdigit() or ch in ".-":
+            number = number + ch
+        else:
+            break
+    try:
+        return (0, float(number), "")
+    except ValueError:
+        return (1, 0.0, text.casefold())
+
+
+def enable_sorting(table, skip=()):
+    table.sort_skip = set(skip)
+    header = table.horizontalHeader()
+    header.setSectionsClickable(True)
+    header.setCursor(Qt.CursorShape.PointingHandCursor)
+    header.sectionClicked.connect(lambda column: on_header_click(table, column))
+
+
+def on_header_click(table, column):
+    if column in table.sort_skip:
+        return
+    state = table.sort_state
+    if state is None or state[0] != column:
+        table.sort_state = (column, False)
+    elif not state[1]:
+        table.sort_state = (column, True)
+    else:
+        table.sort_state = None
+    labels = list(table.header_labels)
+    if table.sort_state is not None:
+        labels[column] = labels[column] + (" ▼" if table.sort_state[1] else " ▲")
+    table.setHorizontalHeaderLabels(labels)
+    fill_table(table, table.last_rows, table.last_empty)
+
+
 def fill_table(table, rows, empty=""):
+    table.last_rows = rows
+    table.last_empty = empty
+    if table.sort_state is not None and len(rows) > 0:
+        column, down = table.sort_state
+        rows = sorted(rows, key=lambda row: sort_value(row["cells"][column]) if column < len(row["cells"]) else (1, 0.0, ""),
+                      reverse=down)
     keep = selected_id(table)
     table.blockSignals(True)
     table.clearSpans()

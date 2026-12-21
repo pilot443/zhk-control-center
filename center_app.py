@@ -1,8 +1,9 @@
 import sys
-import time
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QMainWindow, QWidget, QBoxLayout, QVBoxLayout, QHBoxLayout, QLabel, QStackedWidget, QListWidget,
                                QListWidgetItem, QComboBox, QFrame, QDialog, QFileDialog, QApplication, QLayout, QSizePolicy)
+from PySide6.QtNetwork import QNetworkAccessManager
+import ai_api
 import data
 import sensors
 import people
@@ -12,8 +13,12 @@ import checks
 import storage
 import auth
 import db
+import journal
+import mail_ui
+import repair
+import review_ui
 import request_ui
-from qt_ui import (make_app, make_label, make_button, make_card, make_field, with_caption, make_page, scrolled,
+from qt_ui import (enable_sorting, make_app, make_label, make_button, make_card, make_field, with_caption, make_page, scrolled,
                    make_table, make_chip, set_message, fill_table, selected_id, make_kpi, set_kpi, add_action,
                    clear_layout, chip_level, ask, show_message)
 
@@ -23,11 +28,10 @@ day = 1
 done = 0
 dialog_id = None
 current_page = "Панель"
-log_items = []
 PAGES = ["Панель", "Поддержка", "Очередь проблем", "Заявки жителей", "Рейтинг", "Объекты", "Отчёт", "Журнал"]
-LOG_FILTERS = ["Все события", "Датчики", "Жители", "Действия центра"]
-LOG_SOURCES = {"Все события": ["датчик", "житель", "центр", "обмен"], "Датчики": ["датчик"], "Жители": ["житель"],
-               "Действия центра": ["центр", "обмен"]}
+LOG_FILTERS = ["Все события", "Датчики", "Жители", "Сотрудники"]
+LOG_SOURCES = {"Все события": None, "Датчики": ["датчик"], "Жители": ["житель"],
+               "Сотрудники": ["центр", "обмен", "вход", "кабинет", "ремонт"]}
 LOG_SHOWN = 100
 PANEL_SIDE_BY_SIDE_WIDTH = 1500
 
@@ -40,8 +44,12 @@ pages = {}
 toast = None
 session_conn = None
 session_actor = None
-return_window = None
+to_cabinet_call = None
+logout_call = None
+closed_call = None
 request_revision = None
+advice_reply = None
+advice_ticket = None
 
 
 def load_saved():
@@ -75,10 +83,20 @@ def ticket_text(t):
     return t["text"] + " · " + t["service"]
 
 
-def add_log(text, source="центр"):
-    log_items.insert(0, {"day": day, "time": time.strftime("%H:%M"), "source": source, "text": text})
-    if len(log_items) > 300:
-        del log_items[300]
+def staff_name():
+    account = db.get_user(session_conn, session_actor) if session_conn is not None else None
+    return journal.person(dict(account)) if account is not None else "система"
+
+
+def add_log(text, source="центр", who=""):
+    if who == "":
+        if source == "датчик":
+            who = "датчик (эмулятор)"
+        elif source == "житель":
+            who = "житель (эмулятор)"
+        else:
+            who = staff_name()
+    journal.write(who, source, text)
     if log_table is not None:
         fill_log()
 
@@ -115,6 +133,8 @@ def on_nav(row):
         return
     current_page = nav.item(row).data(Qt.ItemDataRole.UserRole)
     content.setCurrentWidget(holders[current_page])
+    if current_page == "Журнал":
+        fill_log()
     refresh_nav()
 
 
@@ -257,6 +277,8 @@ def fill_queue():
         place += 1
     fill_table(queue_table, rows, "Очередь пуста")
     fill_queue_hint()
+    if advice_ticket is not None and advice_ticket != selected_id(queue_table):
+        clear_advice()
 
 
 def fill_queue_hint():
@@ -272,6 +294,65 @@ def fill_queue_hint():
 
 def on_queue_row(row, col, prev_row, prev_col):
     fill_queue_hint()
+    if advice_ticket is not None and advice_ticket != selected_id(queue_table):
+        clear_advice()
+
+
+def ask_advice():
+    global advice_reply, advice_ticket
+    if not authorized():
+        close_session()
+        return
+    t = selected_queue_ticket()
+    if t is None or advice_reply is not None:
+        return
+    obj = people.find_by_id(objects, t["object"])
+    reply, error = ai_api.request_advice(advice_network, center.advice_facts(obj, t))
+    advice_ticket = t["id"]
+    advice_title.setText("Совет DeepSeek · " + object_name(t["object"]) + " · " + t["category"])
+    advice_card.setVisible(True)
+    if error:
+        advice_text.setText(error)
+        return
+    advice_reply = reply
+    advice_text.setText("Запрашиваем совет…")
+    add_log("запрошен совет DeepSeek по обращению №" + str(t["id"]))
+
+
+def on_advice_finished(reply):
+    global advice_reply
+    if reply is advice_reply:
+        advice_reply = None
+        answer, error = ai_api.read_explanation(reply)
+        advice = None
+        if not error:
+            advice, error = ai_api.check_advice(answer)
+        if error:
+            advice_text.setText(error)
+        else:
+            show_advice(advice)
+    reply.deleteLater()
+
+
+def show_advice(advice):
+    t = people.find_by_id(tickets, advice_ticket)
+    lines = []
+    if t is not None and t["service"] != "":
+        lines.append("По правилам программы: служба «" + t["service"] + "».")
+    lines.append(advice["summary"])
+    for number, step in enumerate(advice["steps"], 1):
+        lines.append(str(number) + ". " + step)
+    advice_text.setText("\n\n".join(lines))
+
+
+def clear_advice():
+    global advice_reply, advice_ticket
+    reply = advice_reply
+    advice_reply = None
+    advice_ticket = None
+    if reply is not None:
+        reply.abort()
+    advice_card.setVisible(False)
 
 
 def fill_rating():
@@ -360,18 +441,32 @@ def fill_report():
 
 
 def fill_log():
-    allowed = LOG_SOURCES[log_filter.currentText()]
+    records = journal.read_last(LOG_SHOWN, LOG_SOURCES[log_filter.currentText()])
     rows = []
-    for i in range(len(log_items)):
-        item = log_items[i]
-        if item["source"] in allowed and len(rows) < LOG_SHOWN:
-            rows.append({"id": i, "cells": ["день " + str(item["day"]) + " · " + item["time"],
-                                            ("chip", item["source"]), item["text"]]})
+    for i in range(len(records)):
+        item = records[i]
+        rows.append({"id": i, "cells": [item["date"][:5] + " " + item["time"], ("chip", item["source"]),
+                                        item["who"], item["text"]]})
     fill_table(log_table, rows, "Событий нет")
 
 
 def on_log_filter(index):
     fill_log()
+
+
+def report_csv_text():
+    lines = ["Показатель;Значение"]
+    for row in report_rows(center.calculate_statistics(objects, tickets)):
+        lines.append(str(row[0]) + ";" + checks.safe_cell(row[1]))
+    return "\n".join(lines) + "\n"
+
+
+def send_report_mail():
+    account = db.get_user(session_conn, session_actor) if session_conn is not None else None
+    text = mail_ui.send_report(window, "отчёт центра за день " + str(day), report_csv_text(),
+                               "отчёт-день-" + str(day) + ".csv", account["email"] if account is not None else "")
+    if text != "":
+        add_log(text)
 
 
 def save_report():
@@ -380,9 +475,7 @@ def save_report():
         return
     try:
         with open(path, "w", encoding="utf-8-sig") as f:
-            f.write("Показатель;Значение\n")
-            for row in report_rows(center.calculate_statistics(objects, tickets)):
-                f.write(str(row[0]) + ";" + checks.safe_cell(row[1]) + "\n")
+            f.write(report_csv_text())
     except OSError:
         show_message("Отчёт не сохранён", "Закройте файл в другой программе или выберите другую папку.")
         return
@@ -434,6 +527,21 @@ def handle_line(text):
             show_toast(title, object_name(t["object"]) + " · " + t["category"] + " · " + t["service"])
 
 
+def apply_reports():
+    changed = False
+    for ticket_id in repair.pending_ticket_ids(session_conn):
+        t = people.find_by_id(tickets, ticket_id)
+        if t is None or t["status"] != "в работе":
+            continue
+        report = repair.pending_of(session_conn, ticket_id)
+        center.wait_review(t)
+        answer(t)
+        add_log("получен отчёт о ремонте по обращению №" + str(t["id"]) + ", ждёт проверки", "ремонт", report["worker"] + " (" + report["login"] + ")")
+        show_toast("Мастер прислал отчёт", object_name(t["object"]) + " · " + t["category"] + " · " + report["worker"])
+        changed = True
+    return changed
+
+
 def poll():
     if not authorized():
         close_session()
@@ -447,6 +555,8 @@ def poll():
     while done < len(lines) and lines[done].endswith("\n"):
         handle_line(lines[done])
         done += 1
+        changed = True
+    if apply_reports():
         changed = True
     if changed:
         refresh_all()
@@ -509,6 +619,9 @@ def take_ticket():
     if t["status"] == "в работе":
         show_message("Уже в работе", "Это обращение уже в работе.")
         return
+    if t["status"] == "на проверке":
+        show_message("Ждёт проверки", "Мастер уже прислал отчёт, проверьте его.")
+        return
     center.take(t)
     answer(t)
     if t["service"] == "":
@@ -518,18 +631,42 @@ def take_ticket():
     refresh_all()
 
 
-def solve_ticket():
+def review_ticket():
     if not authorized():
         close_session()
         return
     t = selected_queue_ticket()
     if t is None:
         return
-    center.solve(t, objects)
+    apply_reports()
+    report = repair.pending_of(session_conn, t["id"])
+    if report is None:
+        show_message("Отчёта пока нет", "Решённым обращение становится после приёмки отчёта мастера. "
+                     "Возьмите обращение в работу и дождитесь фото до и после.")
+        return
+    title = object_name(t["object"]) + " · " + t["category"] + " · обращение №" + str(t["id"])
+    decision, reason = review_ui.ask_decision(window, session_conn, report, title)
+    if decision is not None:
+        finish_review(t, report, decision == "принять", reason)
+
+
+def finish_review(t, report, accept, reason):
+    if not authorized():
+        close_session()
+        return
+    error = repair.review(session_conn, session_actor, report["id"], accept, reason)
+    if error:
+        show_message("Отчёт не проверен", error)
+        return
+    if accept:
+        center.solve(t, objects)
+        if t["source"] == "датчик":
+            channel.send(channel.COMMANDS, "ремонт;" + str(t["object"]) + ";" + t["category"])
+        add_log("работа мастера принята, обращение №" + str(t["id"]) + " решено")
+    else:
+        center.send_back(t)
+        add_log("отчёт по обращению №" + str(t["id"]) + " возвращён мастеру: " + reason)
     answer(t)
-    if t["source"] == "датчик":
-        channel.send(channel.COMMANDS, "ремонт;" + str(t["object"]) + ";" + t["category"])
-    add_log("обращение №" + str(t["id"]) + " решено")
     refresh_all()
 
 
@@ -556,6 +693,8 @@ def reset_all():
     for obj in objects:
         if (obj["id"], obj["name"], obj["address"]) not in original:
             db.drop_alternative(session_conn, obj["id"])
+    repair.drop_all(session_conn)
+    clear_advice()
     storage.erase()
     objects = data.start_objects()
     tickets = data.start_tickets()
@@ -582,20 +721,32 @@ def open_emulator():
 def open_cabinet():
     if not authorized():
         close_session()
-        return
-    if return_window is not None:
-        return_window.showNormal()
-        return_window.raise_()
-        return_window.activateWindow()
+        return False
+    if to_cabinet_call is not None:
+        to_cabinet_call()
         return True
     return False
 
 
+def open_repair_window():
+    if not authorized():
+        close_session()
+        return
+    channel.open_program("cabinet_app.py")
+
+
+def log_out():
+    if logout_call is not None:
+        logout_call()
+    else:
+        window.close()
+
+
 def show_about():
-    text = ("Учебный проект. Индекс = 0.5 × датчики + 0.3 × жители + 0.2 × обращения. "
+    text = ("Индекс = 0.5 × датчики + 0.3 × жители + 0.2 × обращения. "
             "Приоритет = 0.5 × опасность + 0.3 × масштаб + 0.2 × дни ожидания (не больше 5). "
             "При аварии уровень объекта всегда «критично». Неисправный или зависший датчик зовёт техника КИПиА, "
-            "авария зовёт профильную службу. Вызовы служб учебные.")
+            "авария зовёт профильную службу. Обращение решено, когда диспетчер принял отчёт мастера с фото до и после.")
     show_message("Центр управления ЖК и зданиями", text)
 
 
@@ -733,9 +884,11 @@ def delete_object(obj_id):
     if obj is None:
         return
     count = 0
+    removed = []
     for t in tickets:
         if t["object"] == obj_id:
             count += 1
+            removed.append(t["id"])
     text = ("Вместе с объектом удалятся все его обращения: " + str(count) + ". Эмулятор тоже уберёт этот объект. "
             "Отменить удаление нельзя.")
     if not ask("Удалить «" + obj["name"] + "»?", text, "Удалить"):
@@ -745,6 +898,8 @@ def delete_object(obj_id):
         if tickets[i]["object"] == obj_id:
             del tickets[i]
     db.drop_alternative(session_conn, obj_id)
+    repair.drop_reports(session_conn, removed)
+    clear_advice()
     channel.send(channel.COMMANDS, "удалён;" + str(obj_id))
     add_log("удалён объект " + obj["name"])
     refresh_all()
@@ -755,7 +910,6 @@ def build_panel():
     global kpi_alarm, kpi_queue, kpi_support, kpi_index, panel_table, card_title, card_chip_row, card_address
     global sensor_table, info_mood, info_index, info_formula, info_check
     page, lay, head = make_page("Панель объектов", "Состояние объектов по датчикам и оценкам жителей. Сообщения от эмулятора приходят каждую секунду.")
-    head.addWidget(make_button("Личный кабинет", "primary", open_cabinet))
     head.addWidget(make_button("Добавить объект", "soft", add_dialog))
     kpis = QHBoxLayout()
     kpis.setSpacing(16)
@@ -770,6 +924,7 @@ def build_panel():
     main.setSpacing(24)
     table_card, tl = make_card()
     panel_table = make_table(["№", "Объект", "Датчики", "Индекс", "Уровень", "Открыто"], [40, 0, 120, 80, 140, 80])
+    enable_sorting(panel_table)
     panel_table.horizontalHeaderItem(2).setTextAlignment(Qt.AlignmentFlag.AlignCenter)
     panel_table.currentCellChanged.connect(on_panel_row)
     tl.addWidget(panel_table)
@@ -810,6 +965,7 @@ def build_support():
     page, lay, head = make_page("Поддержка", "Новые обращения жителей. Настоящие проблемы передаём в центр, остальное закрываем.")
     card, cl = make_card()
     support_table = make_table(["№", "Объект", "Категория", "Кого касается", "Ждёт", "Текст обращения"], [50, 200, 130, 130, 80, 0])
+    enable_sorting(support_table)
     cl.addWidget(support_table)
     lay.addWidget(card)
     row = QHBoxLayout()
@@ -823,20 +979,33 @@ def build_support():
 
 
 def build_queue():
-    global queue_table, queue_hint
-    page, lay, head = make_page("Очередь проблем", "Приоритет = 0.5 × опасность + 0.3 × масштаб + 0.2 × дни ожидания (не больше 5). Сверху то, что делать первым.")
+    global queue_table, queue_hint, advice_card, advice_title, advice_text, advice_network
+    page, lay, head = make_page("Очередь проблем", "Приоритет = 0.5 × опасность + 0.3 × масштаб + 0.2 × дни ожидания (не больше 5). Сверху то, что делать первым. Решённым становится после приёмки отчёта мастера.")
     card, cl = make_card()
     queue_table = make_table(["Место", "Приоритет", "Объект", "Категория", "Источник", "Масштаб", "Ждёт", "Статус", "Текст"],
-                             [70, 100, 180, 120, 100, 110, 80, 110, 0])
+                             [70, 100, 170, 120, 90, 100, 70, 145, 0])
     queue_table.currentCellChanged.connect(on_queue_row)
+    enable_sorting(queue_table)
     cl.addWidget(queue_table)
     lay.addWidget(card)
     row = QHBoxLayout()
-    row.addWidget(make_button("Отметить решённой", "primary", solve_ticket))
+    row.addWidget(make_button("Проверить отчёт мастера", "primary", review_ticket))
     row.addWidget(make_button("Взять в работу", "", take_ticket))
+    row.addWidget(make_button("Совет DeepSeek", "soft", ask_advice))
     queue_hint = make_label("", "muted")
     row.addWidget(queue_hint, 1)
     lay.addLayout(row)
+    advice_card, al = make_card()
+    advice_title = make_label("", "cardtitle")
+    al.addWidget(advice_title)
+    advice_text = make_label("", "")
+    al.addWidget(advice_text)
+    al.addWidget(make_label("Это подсказка, решение принимает диспетчер. Отправляются категория, показания и текст обращения; "
+                            "название объекта и адрес не отправляются.", "small"))
+    advice_card.setVisible(False)
+    lay.addWidget(advice_card)
+    advice_network = QNetworkAccessManager(page)
+    advice_network.finished.connect(on_advice_finished)
     lay.addStretch()
     return page
 
@@ -848,6 +1017,7 @@ def build_rating():
     main.setSpacing(24)
     card, cl = make_card()
     rating_table = make_table(["Место", "Объект", "Индекс", "D", "R", "T", "Уровень"], [70, 0, 90, 70, 70, 70, 170])
+    enable_sorting(rating_table)
     cl.addWidget(rating_table)
     main.addWidget(card, 1)
     how, hl = make_card()
@@ -887,6 +1057,7 @@ def build_objects():
     lay.addLayout(search)
     card, cl = make_card()
     objects_table = make_table(["№", "Название", "Тип", "Адрес", "Помещений", "Датчики"], [50, 0, 130, 220, 110, 130])
+    enable_sorting(objects_table)
     objects_table.cellDoubleClicked.connect(on_objects_double)
     cl.addWidget(objects_table)
     lay.addWidget(card)
@@ -904,6 +1075,7 @@ def build_report():
     page, lay, head = make_page("Отчёт", "Итоги по всем объектам и обращениям. Обновляется вместе с данными.")
     report_title = page.findChild(QLabel, "h1")
     head.addWidget(make_button("Обновить", "", refresh_all))
+    head.addWidget(make_button("Отправить на почту", "", send_report_mail))
     head.addWidget(make_button("Сохранить в CSV", "soft", save_report))
     kpis = QHBoxLayout()
     kpis.setSpacing(16)
@@ -932,14 +1104,14 @@ def build_report():
 
 def build_log():
     global log_filter, log_table
-    page, lay, head = make_page("Журнал", "Что пришло от эмулятора и что сделал центр. Новое сверху.")
+    page, lay, head = make_page("Журнал", "Кто и что сделал: датчики, жители, сотрудники. Хранится в файле данные/журнал.txt. Новое сверху.")
     log_filter = QComboBox()
     log_filter.addItems(LOG_FILTERS)
     log_filter.setFixedWidth(260)
     log_filter.currentIndexChanged.connect(on_log_filter)
     lay.addWidget(log_filter)
     card, cl = make_card()
-    log_table = make_table(["", "", ""], [170, 110, 0], header=False, row_height=48)
+    log_table = make_table(["Когда", "Откуда", "Кто", "Что сделано"], [125, 110, 210, 0], row_height=48)
     cl.addWidget(log_table)
     lay.addWidget(card)
     lay.addStretch()
@@ -949,14 +1121,16 @@ def build_log():
 def build_menu():
     global status_label
     bar = window.menuBar()
+    bar.setNativeMenuBar(False)
     file_menu = bar.addMenu("Файл")
     add_action(file_menu, "Новый объект", "Ctrl+N", add_dialog)
     add_action(file_menu, "Новый день", "Ctrl+D", next_day)
     file_menu.addSeparator()
     add_action(file_menu, "Открыть эмулятор", "Ctrl+E", open_emulator)
-    add_action(file_menu, "Кабинет и экспертная оценка", "Ctrl+K", open_cabinet)
+    add_action(file_menu, "Экспертиза и расчёт", "Ctrl+K", open_cabinet)
+    add_action(file_menu, "Окно мастера (новый вход)", "Ctrl+M", open_repair_window)
     file_menu.addSeparator()
-    add_action(file_menu, "Выход", "Ctrl+Q", window.close)
+    add_action(file_menu, "Выйти из аккаунта", "Ctrl+Q", log_out)
     objects_menu = bar.addMenu("Объекты")
     add_action(objects_menu, "Новый объект", "", add_dialog)
     add_action(objects_menu, "Изменить выбранный", "", edit_dialog)
@@ -982,16 +1156,19 @@ def build_shell(open_forecast=None):
     side.setObjectName("sidebar")
     side.setFixedWidth(248)
     sl = QVBoxLayout(side)
-    sl.setContentsMargins(20, 28, 20, 24)
+    sl.setContentsMargins(20, 20, 20, 16)
     sl.addWidget(make_label("Центр управления", "h2", False))
     sl.addWidget(make_label("ЖК и здания · диспетчер", "muted", False))
+    if to_cabinet_call is not None:
+        sl.addSpacing(12)
+        sl.addWidget(make_button("Экспертиза и расчёт", "primary", open_cabinet))
     if open_forecast is not None:
         def show_forecast():
             if open_cabinet():
                 open_forecast()
-        sl.addSpacing(12)
-        sl.addWidget(make_button("Прогноз и DeepSeek", "primary", show_forecast))
-    sl.addSpacing(24)
+        sl.addSpacing(4)
+        sl.addWidget(make_button("Прогноз и DeepSeek", "soft", show_forecast))
+    sl.addSpacing(12)
     nav = QListWidget()
     nav.setObjectName("nav")
     nav.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -1002,10 +1179,13 @@ def build_shell(open_forecast=None):
     nav.currentRowChanged.connect(on_nav)
     sl.addWidget(nav, 1)
     day_card, dl = make_card()
+    dl.setContentsMargins(16, 12, 16, 16)
+    dl.setSpacing(8)
     day_title = make_label("День 1", "cardtitle")
     dl.addWidget(day_title)
-    dl.addWidget(make_label("Новый день обнуляет оценки и прибавляет день ожидания обращениям", "small"))
-    dl.addWidget(make_button("Новый день", "", next_day))
+    day_button = make_button("Новый день", "", next_day)
+    day_button.setToolTip("Новый день обнуляет оценки и прибавляет день ожидания обращениям")
+    dl.addWidget(day_button)
     day_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
     sl.addWidget(day_card)
     lay.addWidget(side)
@@ -1052,15 +1232,17 @@ def on_quit():
     channel.stop(channel.CENTER_PULSE)
 
 
-def start(conn=None, actor_id=None, cabinet_window=None, *, open_forecast=None):
-    global window, log_table, poll_timer, session_conn, session_actor, request_revision, return_window, done
+def start(conn=None, actor_id=None, *, to_cabinet=None, open_forecast=None, logout=None, closed=None):
+    global window, log_table, poll_timer, session_conn, session_actor, request_revision, done
+    global to_cabinet_call, logout_call, closed_call
     if conn is None or not auth.allowed(conn,actor_id,"центр"):
         return None
     app = make_app()
     if channel.is_alive(channel.CENTER_PULSE):
         show_message("Центр управления", "Центр управления уже запущен.")
         return None
-    session_conn, session_actor, return_window = conn, actor_id, cabinet_window
+    session_conn, session_actor = conn, actor_id
+    to_cabinet_call, logout_call, closed_call = to_cabinet, logout, closed
     request_revision = None
     restored = load_saved()
     log_table = None
@@ -1084,6 +1266,7 @@ def start(conn=None, actor_id=None, cabinet_window=None, *, open_forecast=None):
                 center.check_sensor(obj, tickets, kind)
         add_log("центр запущен, ждём сообщения от эмулятора")
     send_sync()
+    apply_reports()
     refresh_all()
     fill_objects()
     fill_log()
@@ -1118,15 +1301,21 @@ class StaffWindow(QMainWindow):
         self.arrange_toast()
 
     def closeEvent(self,event):
-        global window, session_conn, session_actor, return_window
+        global window, session_conn, session_actor, to_cabinet_call, logout_call, closed_call
         if "poll_timer" in globals():
             poll_timer.stop()
         channel.stop(channel.CENTER_PULSE)
+        clear_advice()
+        notify = closed_call
         session_conn = None
         session_actor = None
-        return_window = None
+        to_cabinet_call = None
+        logout_call = None
+        closed_call = None
         window = None
         event.accept()
+        if notify is not None:
+            notify(self)
 
 
 def close_session():

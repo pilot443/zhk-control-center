@@ -5,9 +5,12 @@ import tempfile
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from PySide6.QtWidgets import QToolButton
+from PySide6.QtWidgets import QPushButton, QToolButton
+from PySide6.QtGui import QImage
 
+import channel
 import db
+import journal
 import storage
 import cabinet_app as c
 
@@ -30,6 +33,8 @@ def login(name, password):
     c.password_field.setText(password)
     c.on_login()
     c.app.processEvents()
+    if c.center_shown():
+        c.show_cabinet()
 
 
 def nav_titles():
@@ -46,6 +51,12 @@ def shown(widget):
 folder = tempfile.mkdtemp(prefix="cab_")
 storage.FOLDER = folder
 storage.FILE = os.path.join(folder, "center.db")
+journal.FILE = os.path.join(folder, "журнал.txt")
+channel.FOLDER = os.path.join(folder, "обмен")
+channel.INBOX = os.path.join(channel.FOLDER, "входящие.txt")
+channel.COMMANDS = os.path.join(channel.FOLDER, "команды.txt")
+channel.CENTER_PULSE = os.path.join(channel.FOLDER, "пульс-центр.txt")
+channel.EMULATOR_PULSE = os.path.join(channel.FOLDER, "пульс-эмулятор.txt")
 window = c.start(os.path.join(folder, "test.db"), demo=True)
 window.show()
 c.ask = lambda title, text: True
@@ -142,7 +153,7 @@ login("admin", "admin123")
 check("разделы администратора", len(nav_titles()), 7)
 check("есть раздел «Пользователи»", "Пользователи" in nav_titles(), True)
 c.go_page("пользователи")
-check("в таблице шесть пользователей", c.users_table.rowCount(), 6)
+check("в таблице семь пользователей", c.users_table.rowCount(), 7)
 c.on_fill_demo()
 check("учебные оценки записаны", c.tools_msg.text().startswith("Записано учебных оценок: 60"), True)
 c.go_page("оценки")
@@ -271,6 +282,60 @@ login("expert1", "expert1")
 c.go_page("прогноз")
 check("эксперт тоже видит прогноз", c.content.currentWidget() is c.holders["прогноз"], True)
 c.on_logout()
+
+print()
+print("Один вход: экран по роли")
+c.login_field.setText("dispatcher")
+c.password_field.setText("disp123")
+c.on_login()
+c.app.processEvents()
+import center_app as ce
+check("диспетчер после входа сразу в центре", c.center_shown(), True)
+check("центр это экран того же окна, а не новое окно", ce.window.window() is c.window, True)
+check("заголовок окна", c.window.windowTitle(), "Центр управления ЖК и зданиями")
+ce.open_cabinet()
+check("из центра переход в экспертизу", (c.center_shown(), c.window.windowTitle()), (False, "Экспертиза"))
+c.on_open_center()
+check("и обратно в центр", c.center_shown(), True)
+next(b for b in ce.window.findChildren(QPushButton) if b.text() == "Прогноз и DeepSeek").click()
+c.app.processEvents()
+check("кнопка в центре ведёт к прогнозу", (c.center_shown(), c.content.currentWidget() is c.holders["прогноз"]), (False, True))
+c.load_forecast_example()
+check("там доступна кнопка DeepSeek", (c.fc_api_button.isVisibleTo(c.window), c.fc_api_button.isEnabled()), (True, True))
+c.on_open_center()
+ce.log_out()
+check("выход из центра ведёт на вход", (c.outer.currentIndex(), ce.window), (0, None))
+
+print()
+print("Мастер")
+objects, tickets = c.advisor.read_center()
+tickets[0]["status"] = "в работе"
+storage.save(objects, tickets, 1)
+login("master", "master123")
+check("разделы мастера", nav_titles(), ["Мои работы", "Мой кабинет"])
+check("мастеру центр недоступен", c.center_button.isVisibleTo(c.window), False)
+ui = c.repair_ui
+check("в списке одна работа", (ui.works_table.rowCount(), ui.works_table.item(0, 1).text()), (1, "ЖК Зелёный двор"))
+check("отчёт ещё нужен", ui.works_table.item(0, 4).text(), "нужен отчёт")
+ui.on_send()
+check("пустой отчёт не уходит", ui.message.text(), "Напишите, что сделано: от 5 до 1000 знаков.")
+photo = os.path.join(folder, "фото.png")
+image = QImage(40, 30, QImage.Format.Format_RGB32)
+image.fill(0)
+image.save(photo)
+ui.picked["до"].append(photo)
+ui.picked["после"].append(photo)
+ui.show_files()
+check("фото показано до отправки", ui.previews["до"].pixmap().isNull(), False)
+ui.comment_field.setText("заменили участок трубы")
+ui.on_send()
+check("отчёт отправлен из окна мастера", ui.message.text(), "Отчёт отправлен. Диспетчер увидит его в центре.")
+check("в списке он «на проверке»", ui.works_table.item(0, 4).text(), "на проверке")
+check("повторно отправить нельзя", ui.send_button.isEnabled(), False)
+check("в журнале есть отправка с именем", (journal.read_last(1)[0]["who"], journal.read_last(1)[0]["source"]), ("Мастер (master)", "ремонт"))
+c.on_logout()
+check("после выхода список мастера пуст", ui.works_table.rowCount(), 0)
+check("вход и выход записаны в журнал", [r["text"] for r in journal.read_last(1, ["вход"])], ["вышел из системы"])
 
 print()
 print("Глазик у пароля")

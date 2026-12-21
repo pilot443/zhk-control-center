@@ -5,7 +5,7 @@ import datetime
 FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "данные")
 DEMO = os.environ.get("ZHK_DEMO") == "1"
 FILE = os.path.join(FOLDER, "демо.db" if DEMO else "кабинет.db")
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 4
 
 METER_READINGS_TABLE = "CREATE TABLE IF NOT EXISTS meter_readings (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    meter_id INTEGER NOT NULL REFERENCES meters(id) ON DELETE CASCADE,\n    value REAL NOT NULL CHECK(value >= 0),\n    reading_date TEXT NOT NULL,\n    UNIQUE(meter_id, reading_date)\n);"
 
@@ -186,6 +186,33 @@ CREATE TABLE IF NOT EXISTS calculation_inputs (
     rule_version TEXT NOT NULL,
     snapshot TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS repair_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id INTEGER NOT NULL,
+    worker_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    comment TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'отправлен' CHECK(status IN ('отправлен','принят','возвращён')),
+    review TEXT NOT NULL DEFAULT '',
+    created TEXT NOT NULL,
+    reviewed TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS password_resets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    salt TEXT NOT NULL,
+    code_hash TEXT NOT NULL,
+    expires TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    used INTEGER NOT NULL DEFAULT 0,
+    created TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS repair_files (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    report_id INTEGER NOT NULL REFERENCES repair_reports(id) ON DELETE CASCADE,
+    stage TEXT NOT NULL CHECK(stage IN ('до','после')),
+    name TEXT NOT NULL,
+    data BLOB NOT NULL
+);
 
 """
 
@@ -257,6 +284,32 @@ def update_profile(conn, user_id, name, email):
 def update_password(conn, user_id, salt, pw_hash):
     conn.execute("UPDATE users SET salt = ?, hash = ?, must_change_password=0 WHERE id = ?", (salt, pw_hash, user_id))
     conn.commit()
+
+
+def add_reset(conn, user_id, salt, code_hash, expires):
+    with conn:
+        conn.execute("UPDATE password_resets SET used = 1 WHERE user_id = ? AND used = 0", (user_id,))
+        conn.execute("INSERT INTO password_resets (user_id, salt, code_hash, expires, created) VALUES (?, ?, ?, ?, ?)",
+                     (user_id, salt, code_hash, expires, now()))
+
+
+def active_reset(conn, user_id):
+    return conn.execute("SELECT * FROM password_resets WHERE user_id = ? AND used = 0 ORDER BY id DESC LIMIT 1",
+                        (user_id,)).fetchone()
+
+
+def last_reset(conn, user_id):
+    return conn.execute("SELECT * FROM password_resets WHERE user_id = ? ORDER BY id DESC LIMIT 1", (user_id,)).fetchone()
+
+
+def count_reset_attempt(conn, reset_id):
+    with conn:
+        conn.execute("UPDATE password_resets SET attempts = attempts + 1 WHERE id = ?", (reset_id,))
+
+
+def close_reset(conn, reset_id):
+    with conn:
+        conn.execute("UPDATE password_resets SET used = 1 WHERE id = ?", (reset_id,))
 
 
 def list_criteria(conn):

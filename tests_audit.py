@@ -21,6 +21,7 @@ import channel
 import data
 import db
 import housing
+import journal
 import storage
 
 passed = 0
@@ -57,6 +58,7 @@ with tempfile.TemporaryDirectory(prefix="audit-regression-") as folder:
     path = str(Path(folder)/"app.db")
     storage.FOLDER = folder
     storage.FILE = path
+    journal.FILE = str(Path(folder)/"journal.txt")
     channel.FOLDER = str(Path(folder)/"exchange")
     for attr,name in (("INBOX","inbox.txt"),("COMMANDS","commands.txt"),
                       ("CENTER_PULSE","center.txt"),("EMULATOR_PULSE","emulator.txt")):

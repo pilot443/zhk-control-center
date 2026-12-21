@@ -1,6 +1,8 @@
 from PySide6.QtWidgets import QHBoxLayout,QComboBox,QPlainTextEdit
 from qt_ui import make_page,make_card,make_label,make_button,make_table,put_text,set_message
+import db
 import housing
+import journal
 
 
 def build(conn,actor_id):
@@ -73,6 +75,9 @@ def build(conn,actor_id):
             response.clear()
         return sum(r["status"]=="новое" for r in rows)
 
+    def note(text):
+        journal.write(journal.person(dict(db.get_user(conn,actor_id))),"центр",text)
+
     def save():
         if selected["id"] is None:
             return
@@ -80,6 +85,7 @@ def build(conn,actor_id):
         if error:
             set_message(message,error)
             return
+        note("ответил на заявку жителя №" + str(selected["id"]) + ", статус: " + status.currentText())
         refresh(False)
         set_message(message,"Ответ сохранён. Житель увидит его после обновления.",True)
 
@@ -90,6 +96,7 @@ def build(conn,actor_id):
         if error:
             set_message(message,error)
             return
+        note("привязал жильё к объекту: " + objects.currentText())
         refresh(False)
         set_message(message,"Жильё привязано. Показания центра и квартиры ведутся отдельно.",True)
 

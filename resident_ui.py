@@ -9,6 +9,7 @@ import checks
 import data
 import db
 import housing
+import journal
 from qt_ui import (make_page, make_card, make_label, make_field, make_button, with_caption,
                    make_table, put_text, set_message)
 
@@ -155,6 +156,10 @@ def build():
     return page
 
 
+def note(text):
+    journal.write(journal.person(session_user), "житель", text)
+
+
 def fill(user, conn):
     global session_conn, session_user
     changed_user = session_user is None or session_user["id"] != user["id"] or session_conn is not conn
@@ -242,6 +247,7 @@ def on_add_home():
         if error:
             set_message(error_label, error)
             return
+        note("добавил жильё")
         dialog.accept()
         fill(session_user, session_conn)
         home_box.setCurrentIndex(home_box.findData(home_id))
@@ -261,6 +267,7 @@ def on_save_reading():
     if error:
         set_message(message, error)
         return
+    note("передал показание счётчика: " + meter_kind.currentText() + ", " + meter_value.text())
     meter_value.clear()
     refresh()
 
@@ -276,6 +283,7 @@ def on_save_sensor():
     if error:
         set_message(message, error)
         return
+    note("ввёл показание датчика квартиры: " + sensor_kind.currentText() + " " + sensor_value.text())
     sensor_value.clear()
     refresh()
 
@@ -385,6 +393,7 @@ def on_meter(replace):
         if error:
             set_message(error_label,error)
             return
+        note(("заменил счётчик: " if replace else "добавил счётчик: ") + kind.currentText())
         dialog.accept()
         refresh()
         meter_kind.setCurrentIndex(meter_kind.findData(meter_id))
@@ -427,6 +436,7 @@ def on_request():
         if error:
             set_message(error_label,error)
             return
+        note("отправил заявку: " + kind.currentText() + ", " + description.text())
         dialog.accept()
         refresh()
         set_message(message,"Заявка отправлена диспетчеру.",True)

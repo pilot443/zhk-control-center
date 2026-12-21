@@ -22,13 +22,19 @@ import data
 import ai
 import ai_api
 import housing
+import journal
+import mail_ui
+import repair_ui
 import resident_ui
 from qt_ui import (COLORS, make_app, make_label, make_button, make_card, make_field, with_caption, make_page,
                    scrolled, make_table, put_text, put_widget, put_chip, make_chip, set_message, fit_table, fmt, ask,
                    clear_layout)
 
 NAMES = {"жильё": "Моё жильё", "кабинет": "Мой кабинет", "оценки": "Оценки экспертов", "критерии": "Критерии и веса",
-         "результаты": "Результаты", "прогноз": "Прогноз датчиков", "история": "История", "пользователи": "Пользователи"}
+         "результаты": "Результаты", "прогноз": "Прогноз датчиков", "история": "История", "пользователи": "Пользователи",
+         "работы": "Мои работы"}
+HEADINGS = {auth.RESIDENT: ("Кабинет жителя", "Жильё и показания"), auth.REPAIR: ("Мастер", "Работы и отчёты"),
+            auth.EXPERT: ("Экспертиза", "Оценки и результаты")}
 
 app = None
 window = None
@@ -50,7 +56,7 @@ role_boxes = []
 
 
 def build_login():
-    global login_field, password_field, login_error, login_info, register_resident, register_owner
+    global login_field, password_field, login_error, login_info, register_resident, register_owner, forgot_button
     page = QWidget()
     page.setObjectName("page")
     lay = QVBoxLayout(page)
@@ -65,8 +71,8 @@ def build_login():
     logo.setFixedSize(32, 32)
     logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
     box.addWidget(logo)
-    box.addWidget(make_label("Вход в кабинет", "h2"))
-    box.addWidget(make_label("Войдите в свой аккаунт или зарегистрируйте квартиру либо частный дом.", "muted"))
+    box.addWidget(make_label("Вход в систему ЖК", "h2"))
+    box.addWidget(make_label("Один вход для всех: дальше откроется то, что нужно вашей роли. Жители могут зарегистрировать квартиру или дом.", "muted"))
     login_field = make_field("Логин")
     password_field = make_field("Пароль", True)
     password_field.returnPressed.connect(on_login)
@@ -78,6 +84,8 @@ def build_login():
     box.addWidget(login_error)
     box.addWidget(login_info)
     box.addWidget(make_button("Войти", "primary", on_login))
+    forgot_button = make_button("Забыли пароль?", "ghost", on_forgot)
+    box.addWidget(forgot_button)
     register_resident = make_button("Регистрация жителя", "", go_register)
     register_owner = make_button("Создать владельца приложения", "", lambda: go_register(owner=True))
     box.addWidget(register_resident)
@@ -132,7 +140,9 @@ def go_login():
     first = db.count_users(conn) == 0
     register_owner.setVisible(first)
     register_resident.setVisible(not first)
+    forgot_button.setVisible(not first)
     set_message(login_error, "")
+    window.setWindowTitle("Система ЖК · вход")
     outer.setCurrentIndex(0)
 
 
@@ -154,6 +164,8 @@ def on_login():
     global user
     row, error = auth.login_user(conn, login_field.text(), password_field.text())
     if row is None:
+        if error == "Неверный логин или пароль.":
+            journal.write("неизвестный", "вход", "неудачная попытка входа, логин: " + login_field.text())
         set_message(login_error, error)
         set_message(login_info, "")
         return
@@ -164,7 +176,19 @@ def on_login():
     password_field.setText("")
     set_message(login_error, "")
     set_message(login_info, "")
+    note("вошёл в систему, роль: " + user["role"], "вход")
     start_shell()
+    if user["role"] == auth.DISPATCHER:
+        on_open_center()
+
+
+def on_forgot():
+    login = mail_ui.reset_password(window, conn)
+    if login != "":
+        login_field.setText(login)
+        password_field.setText("")
+        set_message(login_error, "")
+        set_message(login_info, "Пароль заменён. Войдите с новым паролем.", True)
 
 
 def on_register():
@@ -176,6 +200,7 @@ def on_register():
     if row is None:
         set_message(reg_error, error)
         return
+    journal.write(journal.person(dict(row)), "вход", "создан аккаунт, роль: " + row["role"])
     login_field.setText(row["login"])
     password_field.setText("")
     for field in [reg_login, reg_name, reg_email, reg_pass, reg_pass2]:
@@ -188,8 +213,11 @@ def on_register():
 
 def on_logout():
     global user, current_view
+    if user is not None:
+        note("вышел из системы", "вход")
     reset_api_explanation()
     resident_ui.logout()
+    repair_ui.logout()
     close_center()
     user = None
     current_view = None
@@ -200,7 +228,7 @@ def on_logout():
 
 
 def build_shell():
-    global nav, content, side_name, side_role_box, center_button
+    global nav, content, side_name, side_role_box, center_button, brand_title, brand_note
     shell = QWidget()
     lay = QHBoxLayout(shell)
     lay.setContentsMargins(0, 0, 0, 0)
@@ -220,8 +248,10 @@ def build_shell():
     brand.addWidget(logo, 0, Qt.AlignmentFlag.AlignVCenter)
     names = QVBoxLayout()
     names.setSpacing(2)
-    names.addWidget(make_label("Кабинет", "h2", False))
-    names.addWidget(make_label("Жильё и показания", "muted", False))
+    brand_title = make_label("", "h2", False)
+    brand_note = make_label("", "muted", False)
+    names.addWidget(brand_title)
+    names.addWidget(brand_note)
     brand.addLayout(names)
     brand.addStretch()
     sl.addLayout(brand)
@@ -236,7 +266,7 @@ def build_shell():
     side_role_box = QHBoxLayout()
     side_role_box.setContentsMargins(0, 6, 0, 12)
     sl.addLayout(side_role_box)
-    center_button = make_button("Открыть центр", "primary", on_open_center)
+    center_button = make_button("Центр управления", "primary", on_open_center)
     sl.addWidget(center_button)
     sl.addSpacing(8)
     sl.addWidget(make_button("Выйти", "", on_logout))
@@ -251,6 +281,7 @@ def build_shell():
     pages["прогноз"] = build_forecast()
     pages["история"] = build_history()
     pages["пользователи"] = build_users()
+    pages["работы"] = repair_ui.build()
     for key in pages:
         holders[key] = scrolled(pages[key])
         content.addWidget(holders[key])
@@ -262,10 +293,29 @@ def build_shell():
     fillers["прогноз"] = fill_forecast
     fillers["история"] = fill_history
     fillers["пользователи"] = fill_users
+    fillers["работы"] = fill_works
     return shell
 
 
+def heading():
+    return HEADINGS.get(user["role"], ("Экспертиза", "Расчёт и история"))
+
+
+def show_cabinet():
+    window.setWindowTitle(heading()[0])
+    outer.setCurrentIndex(2)
+    on_nav(nav.currentRow())
+
+
+def center_shown():
+    center_module = sys.modules.get("center_app")
+    return center_module is not None and center_module.window is not None and outer.currentWidget() is center_module.window
+
+
 def start_shell():
+    brand_title.setText(heading()[0])
+    brand_note.setText(heading()[1])
+    window.setWindowTitle(heading()[0])
     center_button.setVisible(auth.allowed(conn,user["id"],"центр"))
     side_name.setText(user["name"])
     clear_layout(side_role_box)
@@ -366,6 +416,10 @@ def fill_housing():
     resident_ui.fill(user, conn)
 
 
+def fill_works():
+    repair_ui.fill(user, conn)
+
+
 def fill_cabinet():
     global user
     user = dict(db.get_user(conn, user["id"]))
@@ -387,6 +441,7 @@ def on_save_profile():
     if error != "":
         set_message(cab_msg, error)
         return
+    note("изменил профиль")
     fill_cabinet()
     set_message(cab_msg, "Профиль сохранён.", True)
 
@@ -399,6 +454,7 @@ def on_change_password():
     pw_old.setText("")
     pw_new.setText("")
     pw_new2.setText("")
+    note("сменил пароль")
     set_message(pw_msg, "Пароль изменён.", True)
 
 
@@ -484,6 +540,7 @@ def on_save_scores():
     for key in score_boxes:
         values[key] = score_boxes[key].currentIndex()
     saved = advisor.save_expert_scores(conn, user["id"], values)
+    note("сохранил экспертные оценки: " + str(saved) + " из " + str(len(values)))
     set_message(score_msg, "Сохранено оценок: " + str(saved) + " из " + str(len(values)) + ".", True)
     score_info.setText("Вы вошли как эксперт. Заполнено " + str(saved) + " из " + str(len(values)) + ". «Не задано» значит, что оценки пока нет.")
 
@@ -542,15 +599,18 @@ def on_save_weights():
     if error:
         set_message(crit_msg,error)
         return
+    note("изменил веса критериев")
     fill_criteria()
     set_message(crit_msg, "Веса сохранены, сумма приведена к 100 %. Новые веса действуют со следующего расчёта.", True)
 
 
 def build_results():
-    global res_calc_button, res_csv_button, res_info, res_note, res_table, res_text, res_msg, res_check
+    global res_calc_button, res_csv_button, res_mail_button, res_info, res_note, res_table, res_text, res_msg, res_check
     page, lay, head = make_page("Результаты и рекомендации", "Балл экспертов, очередь работ и объяснение: какие критерии и правила привели к выводу.")
     res_calc_button = make_button("Рассчитать", "primary", on_calculate)
     res_csv_button = make_button("Сохранить в CSV", "", on_save_csv)
+    res_mail_button = make_button("Отправить на почту", "", on_send_csv)
+    head.addWidget(res_mail_button)
     head.addWidget(res_csv_button)
     head.addWidget(res_calc_button)
     res_msg = make_label("", "msg")
@@ -601,6 +661,7 @@ def on_calculate():
     if error != "":
         set_message(res_msg, error)
         return
+    note("выполнил расчёт № " + str(calc_id))
     if show_calculation(calc_id):
         set_message(res_msg, "Расчёт выполнен и записан в историю.", True)
     else:
@@ -696,6 +757,25 @@ def show_explanation(row):
     res_text.setHtml(html)
 
 
+def result_csv_text():
+    lines = ["Очередь работ;Объект;Балл экспертов;Место по баллу;Рекомендация"]
+    for item in current_view["items"]:
+        res = item["result"]
+        lines.append(str(res["place"]) + ";" + checks.safe_cell(res["alt_name"]) + ";" + fmt(res["score"], 2) + ";" + str(res["rank"]) + ";" + checks.safe_cell(res["recommendation"]))
+    return "\n".join(lines) + "\n"
+
+
+def on_send_csv():
+    if current_view is None:
+        set_message(res_msg, "Сначала нажмите «Рассчитать»: отправлять пока нечего.")
+        return
+    number = str(current_view["calc"]["id"])
+    text = mail_ui.send_report(window, "результаты расчёта № " + number, result_csv_text(), "результаты-расчёт-" + number + ".csv", user["email"])
+    if text != "":
+        note(text)
+        set_message(res_msg, text[0].upper() + text[1:] + ".", True)
+
+
 def on_save_csv():
     if current_view is None:
         return
@@ -704,13 +784,11 @@ def on_save_csv():
         return
     try:
         with open(path, "w", encoding="utf-8-sig") as f:
-            f.write("Очередь работ;Объект;Балл экспертов;Место по баллу;Рекомендация\n")
-            for item in current_view["items"]:
-                res = item["result"]
-                f.write(str(res["place"]) + ";" + checks.safe_cell(res["alt_name"]) + ";" + fmt(res["score"], 2) + ";" + str(res["rank"]) + ";" + checks.safe_cell(res["recommendation"]) + "\n")
+            f.write(result_csv_text())
     except OSError:
         set_message(res_msg, "Файл не сохранён: закройте его в другой программе или выберите другую папку.")
         return
+    note("сохранил результаты расчёта в " + path)
     set_message(res_msg, "Результаты сохранены в файл " + path, True)
 
 
@@ -1130,6 +1208,7 @@ def on_save_roles():
                 fill_users()
                 set_message(users_msg, error)
                 return
+            note("назначил роль «" + box.currentText() + "» пользователю №" + str(user_id))
             changed += 1
     fill_users()
     set_message(users_msg, "Роли сохранены, изменено: " + str(changed) + ".", True)
@@ -1144,6 +1223,7 @@ def on_fill_demo():
     if error != "":
         set_message(tools_msg, error)
         return
+    note("записал учебные оценки: " + str(count))
     set_message(tools_msg, "Записано учебных оценок: " + str(count) + ". Теперь диспетчер может нажать «Рассчитать».", True)
 
 
@@ -1153,6 +1233,7 @@ def on_clear_scores():
     if not ask("Очистить оценки", "Все оценки всех экспертов будут удалены. История расчётов останется. Продолжить?"):
         return
     db.clear_scores(conn)
+    note("очистил все экспертные оценки")
     set_message(tools_msg, "Оценки очищены.", True)
 
 
@@ -1170,9 +1251,9 @@ def start(db_path=None, demo=False):
     conn = advisor.open_database(db_path, demo=demo or os.environ.get("ZHK_DEMO") == "1")
     window = QWidget()
     window.setObjectName("page")
-    window.setWindowTitle("Личный кабинет · ЖК и частный дом")
-    window.resize(1240, 860)
-    window.setMinimumSize(1020, 700)
+    window.setWindowTitle("Система ЖК · вход")
+    window.resize(1440, 900)
+    window.setMinimumSize(1100, 700)
     lay = QVBoxLayout(window)
     lay.setContentsMargins(0, 0, 0, 0)
     outer = QStackedWidget()
@@ -1182,7 +1263,7 @@ def start(db_path=None, demo=False):
     lay.addWidget(outer)
     go_login()
     session_timer = QTimer(window)
-    session_timer.timeout.connect(refresh_session)
+    session_timer.timeout.connect(tick)
     session_timer.start(1000)
     return window
 
@@ -1208,6 +1289,15 @@ def replace_demo_password(account,old_password):
         dialog.accept()
     layout.addWidget(make_button("Сохранить пароль","primary",save))
     return dialog.exec() == QDialog.DialogCode.Accepted
+
+
+def note(text, source="кабинет"):
+    journal.write(journal.person(user), source, text)
+
+
+def tick():
+    if refresh_session() and user["role"] == auth.REPAIR:
+        repair_ui.poll()
 
 
 def refresh_session():
@@ -1245,18 +1335,25 @@ def close_center():
         center_module.close_session()
 
 
+def on_center_closed(center_window):
+    outer.removeWidget(center_window)
+    center_window.deleteLater()
+    outer.setCurrentIndex(2 if user is not None else 0)
+
+
 def on_open_center():
     if not authorized("центр"):
         return
     import center_app
-    if center_app.window is not None and center_app.authorized():
-        center_app.window.show()
-        center_app.window.raise_()
-        center_app.window.activateWindow()
-        return
-    staff_window = center_app.start(conn, user["id"], window, open_forecast=lambda: go_page("прогноз"))
-    if staff_window is not None:
-        staff_window.show()
+    if center_app.window is None or not center_app.authorized():
+        staff = center_app.start(conn, user["id"], to_cabinet=show_cabinet, open_forecast=lambda: go_page("прогноз"),
+                                 logout=on_logout, closed=on_center_closed)
+        if staff is None:
+            return
+        staff.setWindowFlags(Qt.WindowType.Widget)
+        outer.addWidget(staff)
+    outer.setCurrentWidget(center_app.window)
+    window.setWindowTitle("Центр управления ЖК и зданиями")
 
 
 def main():

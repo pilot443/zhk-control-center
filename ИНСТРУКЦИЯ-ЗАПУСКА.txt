@@ -1,0 +1,18 @@
+Как запустить
+
+1. Нужен Python 3.10 или новее (при установке отметить Add python.exe to PATH).
+2. Открыть папку программы и выполнить: pip install -r requirements.txt
+3. Запустить запуск-демо.bat (учебная база с готовыми аккаунтами)
+   или запуск.bat (пустая база, первый аккаунт создаётся как владелец).
+
+Аккаунты демо:
+admin / admin123
+dispatcher / disp123
+expert1 / expert1, expert2 / expert2, expert3 / expert3
+master / master123
+resident1 / pass123
+
+Ключ DeepSeek и почтовый ящик задаются в файле .env (образец .env.example).
+Без них программа тоже работает, письма сохраняются в папку данные/почта.
+
+Проверки: python tests.py и остальные файлы tests_*.py.

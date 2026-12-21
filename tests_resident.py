@@ -11,6 +11,7 @@ import auth
 import db
 import housing
 import ai_api
+import journal
 import storage
 import cabinet_app as c
 import resident_ui as r
@@ -29,6 +30,7 @@ with tempfile.TemporaryDirectory(prefix="resident-") as folder:
     database = str(Path(folder) / "cabinet.db")
     storage.FOLDER = folder
     storage.FILE = str(Path(folder) / "center.db")
+    journal.FILE = str(Path(folder) / "journal.txt")
     c.start(database, demo=True)
     c.window.show()
     c.app.processEvents()
