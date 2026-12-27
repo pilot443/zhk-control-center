@@ -93,6 +93,15 @@ def check_login_text(login):
     return ""
 
 
+def check_name_text(name):
+    if len(name) < 2:
+        return "Имя не короче двух знаков."
+    for ch in name:
+        if ch.isdigit():
+            return "В имени не должно быть цифр."
+    return ""
+
+
 def check_email_text(email):
     if " " in email or email.count("@") != 1:
         return "Почта должна быть вида имя@сайт.ру."
@@ -126,8 +135,9 @@ def register(conn, login, name, email, password, password2, role=EXPERT, commit=
     problem = check_login_text(login)
     if problem != "":
         return None, problem
-    if len(name) < 2:
-        return None, "Имя не короче двух знаков."
+    problem = check_name_text(name)
+    if problem != "":
+        return None, problem
     problem = check_email_text(email)
     if problem != "":
         return None, problem
@@ -229,8 +239,10 @@ def finish_reset(conn, email, code, new, new2):
 def save_profile(conn, user_id, name, email):
     name = name.strip()
     email = email.strip()
-    if len(name) < 2:
-        return "Имя не короче двух знаков."
+    if name != db.get_user(conn, user_id)["name"]:
+        problem = check_name_text(name)
+        if problem != "":
+            return problem
     problem = check_email_text(email)
     if problem != "":
         return problem
