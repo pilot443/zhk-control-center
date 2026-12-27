@@ -38,8 +38,18 @@
 | Цены бытовых датчиков и шлюзов | [satu.kz](https://satu.kz), 27.12.2026 |
 | Виртуальный сервер 14 450 ₸ в месяц | [ps.kz](https://www.ps.kz/hosting/vps/tab-order) |
 | Тарифы нейросети | [DeepSeek API](https://api-docs.deepseek.com/quick_start/pricing) |
+| Для сравнения: менеджер объекта BI Service, 455 000 ₸ | [вакансия на hh.kz](https://astana.hh.kz/vacancy/140041401) |
 
 Вложения и окупаемость это оценка: объём работ (два разработчика на три месяца, монтаж по цене датчиков, запас 20 %) принят авторами.
+
+## Системные требования
+
+| Что | Источник |
+|---|---|
+| Windows 10 (1809) и новее | [поддерживаемые системы Qt for Python](https://doc.qt.io/qtforpython-6/overviews/qtdoc-supported-platforms.html) |
+| 4 ГБ памяти для Windows 11 | [требования Microsoft](https://www.microsoft.com/windows/windows-11-specifications) |
+
+Остальное в требованиях получено замером на копии программы.
 
 ## Что означают слова
 
