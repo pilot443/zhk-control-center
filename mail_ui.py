@@ -73,7 +73,7 @@ def reset_password(parent, conn, email=""):
     info_label = make_label("", "muted")
     sl.addWidget(info_label)
     code_field = make_field("Шесть цифр из письма")
-    new_field = make_field("Не короче 6 знаков, буквы и цифры", True)
+    new_field = make_field("Не короче 8 знаков, буквы и цифры", True)
     new2_field = make_field("Повторите пароль", True)
     sl.addWidget(with_caption("Код из письма", code_field))
     sl.addWidget(with_caption("Новый пароль", new_field))

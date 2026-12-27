@@ -103,8 +103,8 @@ def check_email_text(email):
 
 
 def check_password_text(password):
-    if len(password) < 6:
-        return "Пароль не короче 6 знаков."
+    if len(password) < 8:
+        return "Пароль не короче 8 знаков."
     has_digit = False
     has_letter = False
     for ch in password:

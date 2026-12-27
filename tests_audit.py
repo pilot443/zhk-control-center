@@ -74,12 +74,12 @@ with tempfile.TemporaryDirectory(prefix="audit-regression-") as folder:
     admin = dict(db.find_user(conn,"admin"))
     dispatcher = dict(db.find_user(conn,"dispatcher"))
     db.save_center(conn,objects,tickets,1)
-    resident,error = housing.register(conn,"resident","Житель","resident@test.local","pass123","pass123",
+    resident,error = housing.register(conn,"resident","Житель","resident@test.local","pass12300","pass12300",
                  {"kind":"Квартира","complex":"ЖК Проверка","address":"Тестовый город, улица 1","apartment":"5"})
     check("житель создан",not error)
     uid = resident["id"]
     home = db.homes_of(conn,uid)[0]["id"]
-    other,error = housing.register(conn,"otheruser","Сосед","other@test.local","pass123","pass123",
+    other,error = housing.register(conn,"otheruser","Сосед","other@test.local","pass12300","pass12300",
                                   {"kind":"Частный дом","address":"Тестовая улица, дом 2"})
     other_id = other["id"]
     check("A07 чужие заявки не читаются",not housing.requests_of(conn,other_id,home))
@@ -171,7 +171,7 @@ with tempfile.TemporaryDirectory(prefix="audit-regression-") as folder:
     conn.commit()
     check("A08 утрата снимка не выдаётся за старый расчёт",bool(advisor.verify_result(advisor.result_view(conn,calc))))
 
-    second,error = auth.register(conn,"secondadmin","Второй админ","second@test.local","pass123","pass123",auth.ADMIN)
+    second,error = auth.register(conn,"secondadmin","Второй админ","second@test.local","pass12300","pass12300",auth.ADMIN)
     check("A09 администратор понижен другим администратором",not auth.change_role(conn,second,admin["id"],auth.RESIDENT))
     check("A09 устаревший объект admin не меняет роли",bool(auth.change_role(conn,admin,uid,auth.ADMIN)))
     check("A09 отозванный admin не меняет веса",bool(advisor.save_weights(conn,admin["id"],[1]*4)))
@@ -200,7 +200,7 @@ with tempfile.TemporaryDirectory(prefix="audit-regression-") as folder:
     c.user = None
     check("A11 центр без входа не открывается",ce.start() is None)
     check("A11 центр не открывается жителю",ce.start(conn,uid) is None)
-    login("resident","pass123")
+    login("resident","pass12300")
     housing.save_sensor(conn,uid,home,"газ",25)
     r.refresh()
     with patch.object(ai_api,"request_home_analysis") as call:

@@ -36,21 +36,21 @@ with tempfile.TemporaryDirectory(prefix="resident-") as folder:
     c.app.processEvents()
     flat = {"kind": "Квартира", "complex": "ЖК Тест", "address": "Алматы, Тестовая, 7", "apartment": "12"}
     house = {"kind": "Частный дом", "complex": "ignored", "address": "Астана, Примерная, 8", "apartment": "ignored"}
-    user, error = housing.register(c.conn, "resident1", "Иван", "resident1@test.ru", "pass123", "pass123", flat)
-    other, error2 = housing.register(c.conn, "resident2", "Анна", "resident2@test.ru", "pass123", "pass123", house)
+    user, error = housing.register(c.conn, "resident1", "Иван", "resident1@test.ru", "pass12300", "pass12300", flat)
+    other, error2 = housing.register(c.conn, "resident2", "Анна", "resident2@test.ru", "pass12300", "pass12300", house)
     check("два жителя зарегистрированы", not error and not error2 and user["role"] == auth.RESIDENT)
     home1 = db.homes_of(c.conn, user["id"])[0]["id"]
     home2 = db.homes_of(c.conn, other["id"])[0]["id"]
     check("у дома нет номера квартиры или ЖК", not db.home_of(c.conn, other["id"], home2)["apartment"] and
           not db.home_of(c.conn, other["id"], home2)["complex"])
-    bad, error = housing.register(c.conn, "baduser", "Борис", "bad@test.ru", "pass123", "pass123", dict(flat, apartment=""))
+    bad, error = housing.register(c.conn, "baduser", "Борис", "bad@test.ru", "pass12300", "pass12300", dict(flat, apartment=""))
     check("квартира обязательна, неполной регистрации нет", bad is None and db.find_user(c.conn, "baduser") is None)
     real_add = db.add_home
     def fail_add(*args):
         import sqlite3
         raise sqlite3.IntegrityError("fixture")
     db.add_home = fail_add
-    bad, error = housing.register(c.conn, "rollback", "Борис", "rollback@test.ru", "pass123", "pass123", flat)
+    bad, error = housing.register(c.conn, "rollback", "Борис", "rollback@test.ru", "pass12300", "pass12300", flat)
     db.add_home = real_add
     check("учётная запись откатывается при ошибке жилья", bad is None and db.find_user(c.conn, "rollback") is None)
     check("чужое жильё недоступно", housing.report(c.conn, user["id"], home2) is None)
@@ -95,7 +95,7 @@ with tempfile.TemporaryDirectory(prefix="resident-") as folder:
     check("длинный шаг отклонён", bool(ai_api.check_home_analysis(long_action, "авария")[1]))
 
     c.login_field.setText("resident1")
-    c.password_field.setText("pass123")
+    c.password_field.setText("pass12300")
     c.on_login()
     c.app.processEvents()
     check("житель сразу видит жильё", c.content.currentWidget() is c.holders["жильё"])

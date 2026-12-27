@@ -156,7 +156,7 @@ def code_from(message):
 
 
 conn = db.connect(":memory:")
-user, error = auth.register(conn, "ivan", "Иван", "ivan@test.kz", "abc123", "abc123", auth.DISPATCHER)
+user, error = auth.register(conn, "ivan", "Иван", "ivan@test.kz", "abc12300", "abc12300", auth.DISPATCHER)
 check("аккаунт для проверок создан", error, "")
 
 row, code, error = auth.start_reset(conn, "")
@@ -174,38 +174,38 @@ stored = conn.execute("SELECT * FROM password_resets").fetchone()
 check("в базе только хеш, самого кода нет", code in (stored["salt"], stored["code_hash"], stored["expires"]), False)
 check("код действует отведённое время", stored["expires"] > db.now(), True)
 
-check("пустой код", auth.finish_reset(conn, "ivan@test.kz", "  ", "xyz789", "xyz789"), "Введите код из письма.")
+check("пустой код", auth.finish_reset(conn, "ivan@test.kz", "  ", "xyz78900", "xyz78900"), "Введите код из письма.")
 wrong = "123456" if code != "123456" else "654321"
-check("неверный код", auth.finish_reset(conn, "ivan@test.kz", wrong, "xyz789", "xyz789"), "Код неверный или устарел. Запросите новый.")
+check("неверный код", auth.finish_reset(conn, "ivan@test.kz", wrong, "xyz78900", "xyz78900"), "Код неверный или устарел. Запросите новый.")
 check("неверный код тратит попытку", db.active_reset(conn, user["id"])["attempts"], 1)
-check("чужая почта с этим кодом", auth.finish_reset(conn, "nobody@test.kz", code, "xyz789", "xyz789"), "Код неверный или устарел. Запросите новый.")
-check("слабый новый пароль при верном коде", auth.finish_reset(conn, "ivan@test.kz", code, "123", "123"), "Пароль не короче 6 знаков.")
-check("пароль без цифр при верном коде", auth.finish_reset(conn, "ivan@test.kz", code, "abcdefg", "abcdefg"), "В пароле нужны и буквы, и цифры.")
-check("пароли не совпадают", auth.finish_reset(conn, "ivan@test.kz", code, "xyz789", "xyz788"), "Новые пароли не совпадают.")
+check("чужая почта с этим кодом", auth.finish_reset(conn, "nobody@test.kz", code, "xyz78900", "xyz78900"), "Код неверный или устарел. Запросите новый.")
+check("слабый новый пароль при верном коде", auth.finish_reset(conn, "ivan@test.kz", code, "123", "123"), "Пароль не короче 8 знаков.")
+check("пароль без цифр при верном коде", auth.finish_reset(conn, "ivan@test.kz", code, "abcdefgh", "abcdefgh"), "В пароле нужны и буквы, и цифры.")
+check("пароли не совпадают", auth.finish_reset(conn, "ivan@test.kz", code, "xyz78900", "xyz78800"), "Новые пароли не совпадают.")
 check("слабый пароль не сжигает код", db.active_reset(conn, user["id"]) is not None, True)
-check("смена пароля по верному коду", auth.finish_reset(conn, "ivan@test.kz", code, "xyz789", "xyz789"), "")
-check("вход со старым паролем закрыт", auth.login_user(conn, "ivan", "abc123")[0], None)
-check("вход с новым паролем открыт", auth.login_user(conn, "ivan", "xyz789")[0]["login"], "ivan")
-check("использованный код больше не работает", auth.finish_reset(conn, "ivan@test.kz", code, "qwe456", "qwe456"), "Код неверный или устарел. Запросите новый.")
+check("смена пароля по верному коду", auth.finish_reset(conn, "ivan@test.kz", code, "xyz78900", "xyz78900"), "")
+check("вход со старым паролем закрыт", auth.login_user(conn, "ivan", "abc12300")[0], None)
+check("вход с новым паролем открыт", auth.login_user(conn, "ivan", "xyz78900")[0]["login"], "ivan")
+check("использованный код больше не работает", auth.finish_reset(conn, "ivan@test.kz", code, "qwe45600", "qwe45600"), "Код неверный или устарел. Запросите новый.")
 
 row, code, error = auth.start_reset(conn, "ivan@test.kz")
 conn.execute("UPDATE password_resets SET expires = '2000-01-01 00:00:00' WHERE used = 0")
-check("просроченный код", auth.finish_reset(conn, "ivan@test.kz", code, "qwe456", "qwe456"), "Код неверный или устарел. Запросите новый.")
+check("просроченный код", auth.finish_reset(conn, "ivan@test.kz", code, "qwe45600", "qwe45600"), "Код неверный или устарел. Запросите новый.")
 
 row, code, error = auth.start_reset(conn, "ivan@test.kz")
 wrong = "000000" if code != "000000" else "111111"
 for i in range(auth.RESET_ATTEMPTS):
-    auth.finish_reset(conn, "ivan@test.kz", wrong, "qwe456", "qwe456")
+    auth.finish_reset(conn, "ivan@test.kz", wrong, "qwe45600", "qwe45600")
 check("после пяти ошибок верный код тоже не принимается",
-      auth.finish_reset(conn, "ivan@test.kz", code, "qwe456", "qwe456"), "Слишком много неверных попыток. Запросите новый код.")
-check("после блокировки пароль прежний", auth.login_user(conn, "ivan", "xyz789")[0] is not None, True)
+      auth.finish_reset(conn, "ivan@test.kz", code, "qwe45600", "qwe45600"), "Слишком много неверных попыток. Запросите новый код.")
+check("после блокировки пароль прежний", auth.login_user(conn, "ivan", "xyz78900")[0] is not None, True)
 
 row, first_code, error = auth.start_reset(conn, "ivan@test.kz")
 row, second_code, error = auth.start_reset(conn, "ivan@test.kz")
 check("новый код отменяет прежний", db.active_reset(conn, user["id"])["id"] != 0 and
       conn.execute("SELECT COUNT(*) FROM password_resets WHERE user_id = ? AND used = 0", (user["id"],)).fetchone()[0], 1)
 if first_code != second_code:
-    check("прежний код после нового не подходит", auth.finish_reset(conn, "ivan@test.kz", first_code, "qwe456", "qwe456"),
+    check("прежний код после нового не подходит", auth.finish_reset(conn, "ivan@test.kz", first_code, "qwe45600", "qwe45600"),
           "Код неверный или устарел. Запросите новый.")
 auth.RESET_PAUSE = 60
 row, code, error = auth.start_reset(conn, "ivan@test.kz")
@@ -217,12 +217,12 @@ auth.seed_users(demo_conn)
 auth.require_demo_password_change(demo_conn)
 check("у учебного аккаунта требуют смену пароля", db.find_user(demo_conn, "dispatcher")["must_change_password"], 1)
 row, code, error = auth.start_reset(demo_conn, "dispatcher@zhk.local")
-check("замена пароля по коду", auth.finish_reset(demo_conn, "dispatcher@zhk.local", code, "mine789", "mine789"), "")
+check("замена пароля по коду", auth.finish_reset(demo_conn, "dispatcher@zhk.local", code, "mine78900", "mine78900"), "")
 check("после этого требование смены снято", db.find_user(demo_conn, "dispatcher")["must_change_password"], 0)
 
 old_path = os.path.join(folder, "старая.db")
 old = db.connect(old_path)
-auth.register(old, "olga", "Ольга", "olga@test.kz", "abc123", "abc123", auth.RESIDENT)
+auth.register(old, "olga", "Ольга", "olga@test.kz", "abc12300", "abc12300", auth.RESIDENT)
 old.execute("DROP TABLE password_resets")
 old.execute("PRAGMA user_version = 3")
 old.commit()
